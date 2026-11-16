@@ -1,3 +1,5 @@
+import Foundation
+import MarkdownExtendedView
 import SwiftUI
 import UIKit
 
@@ -161,7 +163,17 @@ struct MessageView: View {
                     }
                     .font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
-                if !message.text.isEmpty { MarkdownReply(text: message.text) }
+                if !message.text.isEmpty {
+                    if pending {
+                        Text(verbatim: message.text)
+                            .font(.system(size: 16))
+                            .lineSpacing(4)
+                            .textSelection(.enabled)
+                    } else {
+                        MarkdownReply(text: message.text)
+                            .equatable()
+                    }
+                }
                 if !message.sources.isEmpty {
                     DisclosureGroup("来源 · \(message.sources.count)") {
                         VStack(alignment: .leading, spacing: 10) {
@@ -244,7 +256,7 @@ private struct CopyButton: View {
     }
 }
 
-private struct MarkdownReply: View {
+private struct MarkdownReply: View, Equatable {
     let text: String
 
     private struct Block {
@@ -296,11 +308,45 @@ private struct MarkdownReply: View {
                     .background(Palette.raised, in: RoundedRectangle(cornerRadius: 12))
                     .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.border.opacity(0.6), lineWidth: 0.5) }
                 } else {
-                    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-                    Text((try? AttributedString(markdown: block.text, options: options)) ?? AttributedString(block.text))
-                        .font(.system(size: 16)).lineSpacing(4).textSelection(.enabled)
+                    FormattedMarkdownBlock(text: block.text)
+                        .equatable()
                 }
             }
         }
+    }
+}
+
+private struct FormattedMarkdownBlock: View, Equatable {
+    let text: String
+
+    var body: some View {
+        MarkdownView(Self.normalizedMathDelimiters(in: text))
+            .markdownFeatures([.links, .footnotes])
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // Match inline code first so examples containing formula delimiters stay literal.
+    private static let mathDelimiters = try? NSRegularExpression(
+        pattern: #"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(?<!\\)\\\(([^\r\n]*?)(?<!\\)\\\)|(?<!\\)\\\[([\s\S]*?)(?<!\\)\\\]"#
+    )
+
+    private static func normalizedMathDelimiters(in text: String) -> String {
+        guard let mathDelimiters else { return text }
+        let result = NSMutableString(string: text)
+        let source = text as NSString
+        let matches = mathDelimiters.matches(in: text, range: NSRange(location: 0, length: source.length))
+        for match in matches.reversed() {
+            let display = match.range(at: 3)
+            let inline = match.range(at: 2)
+            if display.location != NSNotFound {
+                let formula = source.substring(with: display).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !formula.isEmpty { result.replaceCharacters(in: match.range, with: "\n\n$$\(formula)$$\n\n") }
+            } else if inline.location != NSNotFound {
+                let formula = source.substring(with: inline).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !formula.isEmpty { result.replaceCharacters(in: match.range, with: "$\(formula)$") }
+            }
+        }
+        return result as String
     }
 }

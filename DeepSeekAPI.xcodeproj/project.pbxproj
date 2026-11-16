@@ -107,7 +107,7 @@
 		000000000000000000000010 = {
 			isa = "PBXFrameworksBuildPhase";
 			files = (
-
+				"00000000000000000000001D",
 			);
 			buildActionMask = 2147483647;
 			runOnlyForDeploymentPostprocessing = 0;
@@ -225,6 +225,9 @@
 
 			);
 			name = "DeepSeekAPI";
+			packageProductDependencies = (
+				"00000000000000000000001C",
+			);
 			productName = "DeepSeekAPI";
 			productReference = "00000000000000000000000B";
 			productType = "com.apple.product-type.application";
@@ -244,12 +247,32 @@
 				"Base",
 			);
 			mainGroup = "00000000000000000000000E";
+			packageReferences = (
+				"00000000000000000000001B",
+			);
 			productRefGroup = "00000000000000000000000D";
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
 				"000000000000000000000019",
 			);
+		};
+		00000000000000000000001B = {
+			isa = "XCRemoteSwiftPackageReference";
+			repositoryURL = "https://github.com/ChrisGVE/MarkdownExtendedView.git";
+			requirement = {
+				kind = exactVersion;
+				version = "1.2.4";
+			};
+		};
+		00000000000000000000001C = {
+			isa = "XCSwiftPackageProductDependency";
+			package = "00000000000000000000001B";
+			productName = "MarkdownExtendedView";
+		};
+		00000000000000000000001D = {
+			isa = "PBXBuildFile";
+			productRef = "00000000000000000000001C";
 		};
 	};
 	rootObject = "00000000000000000000001A";

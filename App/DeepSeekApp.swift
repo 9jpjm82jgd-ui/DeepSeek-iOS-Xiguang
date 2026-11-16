@@ -147,7 +147,12 @@ struct ChatView: View {
             Text(store.error ?? "")
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background, store.recording { Task { await store.finishRecording(discard: true) } }
+            if phase == .background {
+                store.checkpointBeforeSuspension()
+                if store.recording { Task { await store.finishRecording(discard: true) } }
+            } else if phase == .active {
+                store.resumeFromBackground()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: RunLoop.main)) { notification in
@@ -225,9 +230,9 @@ struct ChatView: View {
 
     private var transcript: some View {
         let completed = store.messages
+        let generation = store.activeGeneration
         // Keep the row identity and its disclosure state as a streaming reply becomes a saved message.
-        let pendingReply = store.generating == store.selected && store.reply?.id != completed.last?.id
-            ? store.reply : nil
+        let pendingReply = generation?.reply.id != completed.last?.id ? generation?.reply : nil
         let messages = completed + (pendingReply.map { [$0] } ?? [])
         return ScrollViewReader { scroll in
             ScrollView {
@@ -235,11 +240,11 @@ struct ChatView: View {
                     ForEach(messages) { message in
                         let pending = message.id == pendingReply?.id
                         MessageView(message: message, pending: pending,
-                                    searching: pending && store.searching,
-                                    teamStatus: pending ? store.teamStatus : nil,
+                                    searching: pending && generation?.searching == true,
+                                    teamStatus: pending ? generation?.teamStatus : nil,
                                     isReading: store.readingMessageID == message.id,
                                     onRead: { requireKey { store.toggleSpeech(for: message) } },
-                                    onRetry: completed.last?.id == message.id && !message.isUser && store.generating == nil
+                                    onRetry: completed.last?.id == message.id && !message.isUser && generation == nil
                                     ? { requireKey { store.retry(effort: activeEffort, search: webSearch) } } : nil)
                     }
                     Color.clear.frame(height: 1).id("latest")
@@ -248,25 +253,29 @@ struct ChatView: View {
                 .padding(.vertical, 12)
             }
             .scrollDismissesKeyboard(.interactively)
+            .transaction { transaction in
+                if #available(iOS 18.0, *) {
+                    // Let the reader control the offset while streamed text changes the content height.
+                    transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+                }
+            }
             .onAppear {
                 if store.messages.count > 2 { scroll.scrollTo("latest", anchor: .bottom) }
             }
-            .onChange(of: store.reply?.text.isEmpty) { _, empty in
-                if empty == false, store.generating == store.selected { scroll.scrollTo("latest", anchor: .bottom) }
-            }
-            .onChange(of: store.generating) { _, value in
-                if value == store.selected { scroll.scrollTo("latest", anchor: .bottom) }
+            .onChange(of: pendingReply?.id) { _, id in
+                if id != nil { scroll.scrollTo("latest", anchor: .bottom) }
             }
             .overlay(alignment: .bottomTrailing) {
                 Button {
-                    withAnimation(.easeOut(duration: 0.2)) { scroll.scrollTo("latest", anchor: .bottom) }
+                    scroll.scrollTo("latest", anchor: .bottom)
                 } label: {
                     Image(systemName: "arrow.down").font(.system(size: 14, weight: .semibold))
                         .frame(width: 33, height: 33).background(Glass(radius: 17))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("跳到最新回复")
-                .padding(.trailing, 19)
+                .padding(.trailing, 28)
                 .padding(.bottom, 5)
             }
         }
@@ -393,7 +402,7 @@ struct ChatView: View {
     @ViewBuilder private var composerAction: some View {
         if (store.working || photoLoading) && !holding {
             ProgressView().frame(width: 34, height: 34)
-        } else if store.generating != nil {
+        } else if store.activeGeneration != nil {
             Button { store.stop() } label: { actionImage("stop.fill", blue: true) }
                 .buttonStyle(.plain).accessibilityLabel("停止生成")
         } else if canSend && !store.recording {

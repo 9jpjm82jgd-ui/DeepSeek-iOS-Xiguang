@@ -91,6 +91,17 @@ struct DeepSeekAPI: Sendable {
         var finish: String?
         var teamStatus: String?
         var teamNotice: String?
+
+        mutating func append(_ next: Update) {
+            text += next.text
+            reasoning += next.reasoning
+            sources.append(contentsOf: next.sources)
+            if let value = next.toolHistory { toolHistory = value }
+            if let value = next.searching { searching = value }
+            if let value = next.finish { finish = value }
+            if let value = next.teamStatus { teamStatus = value }
+            if let value = next.teamNotice { teamNotice = value }
+        }
     }
 
     func stream(_ messages: [Message], effort: ThinkingEffort?, search: Bool,
@@ -121,21 +132,42 @@ struct DeepSeekAPI: Sendable {
             throw Self.httpFailure(status, body: errorBody)
         }
 
+        let clock = ContinuousClock()
+        var nextUpdate = clock.now
+        var pending: Update?
         var finishReason: String?
-        for try await line in bytes.lines {
-            try Task.checkCancellation()
-            guard line.hasPrefix("data:") else { continue }
-            let data = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            if data == "[DONE]" {
-                guard finishReason != nil else { break }
-                return
+        var receivedDone = false
+        do {
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                guard line.hasPrefix("data:") else { continue }
+                let data = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if data == "[DONE]" {
+                    receivedDone = true
+                    break
+                }
+                guard !data.isEmpty else { continue }
+                let update = try Self.decodeEvent(Data(data.utf8))
+                if let finish = update.finish { finishReason = finish }
+                if pending == nil {
+                    pending = update
+                } else {
+                    pending?.append(update)
+                }
+                if let batch = pending, clock.now >= nextUpdate || update.searching != nil || update.finish != nil {
+                    await onUpdate(batch)
+                    pending = nil
+                    nextUpdate = clock.now.advanced(by: .milliseconds(100))
+                }
             }
-            guard !data.isEmpty else { continue }
-            let update = try Self.decodeEvent(Data(data.utf8))
-            if let finish = update.finish { finishReason = finish }
-            await onUpdate(update)
+        } catch {
+            if let pending, !Task.isCancelled { await onUpdate(pending) }
+            throw error
         }
-        throw Failure(message: "回复连接提前结束。可以重新生成。")
+        if let pending { await onUpdate(pending) }
+        if !receivedDone || finishReason == nil {
+            throw Failure(message: "回复连接提前结束。可以重新生成。")
+        }
     }
 
     private struct TeamNote: Encodable, Sendable {

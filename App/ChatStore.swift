@@ -2,16 +2,20 @@ import AVFoundation
 import Combine
 import Foundation
 import Security
+import UIKit
 
 @MainActor
 final class ChatStore: ObservableObject {
+    struct Generation {
+        var reply: Message
+        var searching = false
+        var teamStatus: String?
+    }
+
     @Published private(set) var chats: [Conversation] = []
     @Published private(set) var selected: UUID?
-    @Published private(set) var generating: UUID?
-    @Published private(set) var reply: Message?
+    @Published private(set) var activeGeneration: Generation?
     @Published private(set) var working = false
-    @Published private(set) var searching = false
-    @Published private(set) var teamStatus: String?
     @Published private(set) var recording = false
     @Published private(set) var readingMessageID: UUID?
     @Published var error: String?
@@ -26,7 +30,11 @@ final class ChatStore: ObservableObject {
     }
 
     private let historyURL = URL.applicationSupportDirectory.appendingPathComponent("DeepSeekAPI/chats.json")
-    private var responseTask: Task<Void, Never>?
+    private var generations: [UUID: Generation] = [:]
+    private var responseTasks: [UUID: Task<Void, Never>] = [:]
+    private var generationBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundDeadline: ContinuousClock.Instant?
+    private var backgroundStopTask: Task<Void, Never>?
     private var recorder: AVAudioRecorder?
     private var player: AVAudioPlayer?
     private var playbackDelegate: PlaybackDelegate?
@@ -72,6 +80,7 @@ final class ChatStore: ObservableObject {
     func open(_ id: UUID?) {
         guard selected != id else { return }
         selected = id
+        activeGeneration = id.flatMap { generations[$0] }
         draftID = UUID()
         draft = ""
         attachments = []
@@ -93,14 +102,19 @@ final class ChatStore: ObservableObject {
     }
 
     func delete(_ id: UUID) {
-        if generating == id { stop() }
+        responseTasks.removeValue(forKey: id)?.cancel()
+        setGeneration(nil, for: id)
         chats.removeAll { $0.id == id }
         if selected == id { newChat() }
         persist()
+        if generations.isEmpty {
+            clearBackgroundDeadline()
+            endGenerationBackgroundTask()
+        }
     }
 
     func send(effort: ThinkingEffort?, search: Bool) {
-        guard generating == nil, !working, !recording, !key.isEmpty else { return }
+        guard activeGeneration == nil, !working, !recording, !key.isEmpty else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return }
         let userMessage = Message(isUser: true, text: text, attachments: attachments)
@@ -122,64 +136,137 @@ final class ChatStore: ObservableObject {
     }
 
     func retry(effort: ThinkingEffort?, search: Bool) {
-        guard generating == nil, !working, !recording, !key.isEmpty,
+        guard activeGeneration == nil, !working, !recording, !key.isEmpty,
               let selected, let index = chats.firstIndex(where: { $0.id == selected }),
               let last = chats[index].messages.last, !last.isUser else { return }
         chats[index].messages.removeLast()
         generate(selected, effort: effort, search: search)
     }
 
-    func stop() { responseTask?.cancel() }
+    func stop() {
+        guard let selected else { return }
+        responseTasks[selected]?.cancel()
+    }
+
+    private func setGeneration(_ generation: Generation?, for id: UUID) {
+        generations[id] = generation
+        if selected == id { activeGeneration = generation }
+    }
 
     private func generate(_ id: UUID, effort: ThinkingEffort?, search: Bool) {
-        guard let index = chats.firstIndex(where: { $0.id == id }) else { return }
+        guard generations[id] == nil, let index = chats.firstIndex(where: { $0.id == id }) else { return }
         stopSpeech()
         chats[index].updated = Date()
         let history = chats[index].messages.filter { $0.isUser || !$0.text.isEmpty }
         let service = DeepSeekAPI(key: key)
-        generating = id
-        searching = false
-        teamStatus = effort.flatMap { mode in
+        let teamStatus: String? = effort.flatMap { mode in
             mode.isUltra ? "\(mode.label) · 正在按问题分工…" : nil
         }
         let pendingReply = Message(isUser: false, text: "")
-        reply = pendingReply
+        let initial = Generation(reply: pendingReply, teamStatus: teamStatus)
+        setGeneration(initial, for: id)
+        beginGenerationBackgroundTask()
         persist()
-        responseTask = Task {
+        responseTasks[id] = Task {
             var result = pendingReply
-            var lastUpdate = Date.distantPast
+            var latest = initial
             do {
                 try Task.checkCancellation()
                 try await service.stream(history, effort: effort, search: search) { event in
+                    self.stopExpiredBackgroundGenerations()
+                    guard !Task.isCancelled, self.generations[id]?.reply.id == pendingReply.id else { return }
                     result.text += event.text
                     result.reasoning += event.reasoning
                     if let toolHistory = event.toolHistory { result.toolHistory = toolHistory }
-                    if let searching = event.searching { self.searching = searching }
-                    if let status = event.teamStatus { self.teamStatus = status }
+                    if let searching = event.searching { latest.searching = searching }
+                    if let status = event.teamStatus { latest.teamStatus = status }
                     if let notice = event.teamNotice { result.teamNotice = notice }
                     for source in event.sources where !result.sources.contains(where: { $0.url == source.url }) {
                         result.sources.append(source)
                     }
                     if event.finish == "length" { result.issue = "已达到输出长度上限。" }
-                    if Date().timeIntervalSince(lastUpdate) >= 0.04 {
-                        self.reply = result
-                        lastUpdate = Date()
-                    }
+                    latest.reply = result
+                    self.setGeneration(latest, for: id)
                 }
+                try Task.checkCancellation()
             } catch {
                 result.issue = Task.isCancelled ? "已停止生成" : error.localizedDescription
             }
+            self.stopExpiredBackgroundGenerations()
+            guard self.generations[id]?.reply.id == pendingReply.id else { return }
             if let index = self.chats.firstIndex(where: { $0.id == id }) {
                 self.chats[index].messages.append(result)
                 self.persist()
             }
-            self.generating = nil
-            self.reply = nil
-            self.searching = false
-            self.teamStatus = nil
-            self.responseTask = nil
+            self.setGeneration(nil, for: id)
+            self.responseTasks.removeValue(forKey: id)
+            if self.generations.isEmpty {
+                self.clearBackgroundDeadline()
+                self.endGenerationBackgroundTask()
+            }
             if self.autoplay, self.selected == id, result.issue == nil { self.speak(result) }
         }
+    }
+
+    func checkpointBeforeSuspension() {
+        guard !generations.isEmpty, backgroundDeadline == nil else { return }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(3600))
+        backgroundDeadline = deadline
+        backgroundStopTask = Task { [weak self] in
+            do {
+                try await clock.sleep(until: deadline)
+            } catch {
+                return
+            }
+            self?.stopExpiredBackgroundGenerations()
+        }
+        beginGenerationBackgroundTask()
+        persist()
+    }
+
+    func resumeFromBackground() {
+        stopExpiredBackgroundGenerations()
+        clearBackgroundDeadline()
+        if !generations.isEmpty { beginGenerationBackgroundTask() }
+    }
+
+    private func beginGenerationBackgroundTask() {
+        guard generationBackgroundTask == .invalid else { return }
+        generationBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "生成聊天回复") { [weak self] in
+            guard let self else { return }
+            self.persist()
+            self.endGenerationBackgroundTask()
+        }
+    }
+
+    private func endGenerationBackgroundTask() {
+        guard generationBackgroundTask != .invalid else { return }
+        let identifier = generationBackgroundTask
+        generationBackgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(identifier)
+    }
+
+    private func clearBackgroundDeadline() {
+        backgroundDeadline = nil
+        backgroundStopTask?.cancel()
+        backgroundStopTask = nil
+    }
+
+    private func stopExpiredBackgroundGenerations() {
+        guard let backgroundDeadline, ContinuousClock().now >= backgroundDeadline else { return }
+        clearBackgroundDeadline()
+        defer { endGenerationBackgroundTask() }
+
+        for task in responseTasks.values { task.cancel() }
+        responseTasks.removeAll()
+        for index in chats.indices {
+            guard let partial = generations[chats[index].id]?.reply else { continue }
+            chats[index].messages.append(partial)
+        }
+        generations.removeAll()
+        activeGeneration = nil
+        persist()
     }
 
     func addFile(url: URL, mime: String, isPhoto: Bool, rich: Bool) async {
@@ -358,7 +445,15 @@ final class ChatStore: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: historyURL.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            try JSONEncoder().encode(chats).write(to: historyURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            let snapshot = chats.map { chat in
+                guard chat.messages.last?.isUser == true, var partial = generations[chat.id]?.reply,
+                      !partial.text.isEmpty || !partial.reasoning.isEmpty else { return chat }
+                var savedChat = chat
+                partial.issue = "上次生成已中断。"
+                savedChat.messages.append(partial)
+                return savedChat
+            }
+            try JSONEncoder().encode(snapshot).write(to: historyURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch { self.error = "无法保存本机对话。\(error.localizedDescription)" }
     }
 }
