@@ -143,6 +143,22 @@ final class ChatStore: ObservableObject {
         generate(selected, effort: effort, search: search)
     }
 
+    func resendEdited(_ messageID: UUID, in chatID: UUID, text: String,
+                      effort: ThinkingEffort?, search: Bool) -> Bool {
+        let edited = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard selected == chatID, activeGeneration == nil, !working, !recording, !key.isEmpty,
+              !edited.isEmpty, let chatIndex = chats.firstIndex(where: { $0.id == chatID }) else { return false }
+        let chat = chats[chatIndex]
+        guard let messageIndex = chat.messages.firstIndex(where: { $0.id == messageID && $0.isUser }),
+              edited != chat.messages[messageIndex].text else { return false }
+
+        var history = Array(chat.messages.prefix(through: messageIndex))
+        history[messageIndex].text = edited
+        chats[chatIndex].messages = history
+        generate(chatID, effort: effort, search: search)
+        return true
+    }
+
     func stop() {
         guard let selected else { return }
         responseTasks[selected]?.cancel()

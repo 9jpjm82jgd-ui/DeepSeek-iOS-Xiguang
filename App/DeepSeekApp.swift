@@ -13,6 +13,12 @@ struct DeepSeekApp: App {
 
 @MainActor
 struct ChatView: View {
+    private struct MessageEdit: Identifiable {
+        let id: UUID
+        let chatID: UUID
+        let originalText: String
+    }
+
     @StateObject private var store = ChatStore()
     @AppStorage("thinking") private var thinking = true
     @AppStorage("thinkingEffort") private var thinkingEffort = ThinkingEffort.high
@@ -32,6 +38,7 @@ struct ChatView: View {
     @State private var renameTarget: Conversation?
     @State private var nameDraft = ""
     @State private var deleteTarget: Conversation?
+    @State private var messageEdit: MessageEdit?
     @State private var holding = false
     @State private var photoLoading = false
 
@@ -72,6 +79,15 @@ struct ChatView: View {
         }
         .background(Palette.page.ignoresSafeArea())
         .tint(Palette.blue)
+        .sheet(item: $messageEdit) { edit in
+            EditMessageSheet(originalText: edit.originalText,
+                             onCancel: { messageEdit = nil }) { text in
+                let sent = store.resendEdited(edit.id, in: edit.chatID, text: text,
+                                              effort: activeEffort, search: webSearch)
+                if sent { messageEdit = nil }
+                return sent
+            }
+        }
         .sheet(isPresented: $settings) {
             SettingsPage(key: $keyDraft, richLayout: $richLayout, autoplay: $store.autoplay) {
                 if store.saveKey(keyDraft) {
@@ -245,7 +261,18 @@ struct ChatView: View {
                                     isReading: store.readingMessageID == message.id,
                                     onRead: { requireKey { store.toggleSpeech(for: message) } },
                                     onRetry: completed.last?.id == message.id && !message.isUser && generation == nil
-                                    ? { requireKey { store.retry(effort: activeEffort, search: webSearch) } } : nil)
+                                    ? { requireKey { store.retry(effort: activeEffort, search: webSearch) } } : nil,
+                                    onEdit: message.isUser ? {
+                                        guard let chatID = store.selected else { return }
+                                        if store.activeGeneration != nil || store.working || store.recording || photoLoading {
+                                            store.error = "请等待当前操作结束后再编辑。"
+                                            return
+                                        }
+                                        requireKey {
+                                            inputFocused = false
+                                            messageEdit = MessageEdit(id: message.id, chatID: chatID, originalText: message.text)
+                                        }
+                                    } : nil)
                     }
                     Color.clear.frame(height: 1).id("latest")
                 }
@@ -597,6 +624,58 @@ struct ChatView: View {
         } else {
             store.error = "照片转换失败。"
         }
+    }
+}
+
+private struct EditMessageSheet: View {
+    let originalText: String
+    let onCancel: () -> Void
+    let onSend: (String) -> Bool
+    @State private var text: String
+    @State private var sendFailed = false
+    @FocusState private var focused: Bool
+
+    init(originalText: String, onCancel: @escaping () -> Void,
+         onSend: @escaping (String) -> Bool) {
+        self.originalText = originalText
+        self.onCancel = onCancel
+        self.onSend = onSend
+        _text = State(initialValue: originalText)
+    }
+
+    var body: some View {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("重新发送会清除这条消息之后的内容。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                TextEditor(text: $text)
+                    .focused($focused)
+                    .accessibilityLabel("消息内容")
+            }
+            .padding(.horizontal, 12)
+            .navigationTitle("编辑消息")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", action: onCancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("重新发送") {
+                        sendFailed = !onSend(text)
+                    }
+                    .disabled(trimmed.isEmpty || trimmed == originalText)
+                }
+            }
+            .alert("暂时无法重新发送", isPresented: $sendFailed) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("请确认这条消息仍在当前对话中，并等待当前操作结束后重试。")
+            }
+        }
+        .defaultFocus($focused, true)
     }
 }
 

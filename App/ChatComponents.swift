@@ -118,6 +118,7 @@ struct MessageView: View {
     var isReading = false
     var onRead: (() -> Void)?
     var onRetry: (() -> Void)?
+    var onEdit: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var reasoningOpen = true
 
@@ -131,9 +132,17 @@ struct MessageView: View {
                         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.border.opacity(0.6), lineWidth: 0.5) }
                 }
                 if !message.text.isEmpty {
-                    Text(message.text).font(.system(size: 16)).textSelection(.enabled)
+                    Text(verbatim: message.text).font(.system(size: 16))
                         .padding(.horizontal, 15).padding(.vertical, 11)
                         .background(Palette.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 17))
+                        .contextMenu {
+                            Button("复制", systemImage: "document.on.document") {
+                                UIPasteboard.general.string = message.text
+                            }
+                            if let onEdit {
+                                Button("编辑", systemImage: "pencil", action: onEdit)
+                            }
+                        }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
