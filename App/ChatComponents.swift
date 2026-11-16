@@ -40,6 +40,18 @@ struct Glass: View {
     }
 }
 
+struct HeaderGlass<Outline: Shape>: ViewModifier {
+    let shape: Outline
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: shape)
+        } else {
+            content.background(Glass(radius: 22))
+        }
+    }
+}
+
 struct TogglePill: View {
     let label: String
     let symbol: String
@@ -93,44 +105,6 @@ struct NewChatMark: Shape {
         path.move(to: point(0.32, 0.49))
         path.addLine(to: point(0.68, 0.49))
         return path
-    }
-}
-
-struct WhaleMark: View {
-    var body: some View {
-        Canvas { ctx, size in
-            let sx = size.width / 44
-            let sy = size.height / 36
-            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * sx, y: y * sy) }
-
-            var whale = Path()
-            whale.move(to: pt(3, 12))
-            whale.addQuadCurve(to: pt(22, 9), control: pt(8, 2))
-            whale.addQuadCurve(to: pt(31, 15), control: pt(27, 10))
-            whale.addQuadCurve(to: pt(34, 10), control: pt(33, 14))
-            whale.addQuadCurve(to: pt(31, 0), control: pt(28, 5))
-            whale.addQuadCurve(to: pt(36, 7), control: pt(33, 4))
-            whale.addQuadCurve(to: pt(44, 3), control: pt(40, 7))
-            whale.addQuadCurve(to: pt(37, 13), control: pt(44, 11))
-            whale.addQuadCurve(to: pt(31, 29), control: pt(37, 24))
-            whale.addQuadCurve(to: pt(35, 33), control: pt(35, 31))
-            whale.addQuadCurve(to: pt(25, 32), control: pt(29, 34))
-            whale.addQuadCurve(to: pt(3, 12), control: pt(5, 43))
-            whale.closeSubpath()
-            ctx.fill(whale, with: .color(Palette.blue))
-
-            var belly = Path()
-            belly.move(to: pt(5, 15))
-            belly.addQuadCurve(to: pt(20, 22), control: pt(12, 13))
-            belly.addQuadCurve(to: pt(27, 31), control: pt(25, 29))
-            belly.addQuadCurve(to: pt(17, 28), control: pt(22, 30))
-            belly.addQuadCurve(to: pt(15, 30), control: pt(14, 26))
-            belly.addQuadCurve(to: pt(5, 15), control: pt(8, 29))
-            belly.closeSubpath()
-            ctx.fill(belly, with: .color(Palette.page))
-            ctx.fill(Path(ellipseIn: CGRect(x: 25 * sx, y: 17 * sy, width: 2.7 * sx, height: 2.7 * sy)),
-                     with: .color(Palette.page))
-        }
     }
 }
 

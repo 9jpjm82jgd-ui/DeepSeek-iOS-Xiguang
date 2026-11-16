@@ -162,15 +162,12 @@ struct ChatView: View {
             header
             if store.messages.isEmpty {
                 GeometryReader { proxy in
-                    VStack(spacing: 22) {
-                        WhaleMark().frame(width: 43, height: 36).accessibilityHidden(true)
-                        Text("你好，我能帮什么忙吗？")
-                            .font(.system(size: 19, weight: .semibold))
-                            .minimumScaleFactor(0.7)
-                            .lineLimit(1)
-                    }
-                    .frame(width: proxy.size.width - 32)
-                    .position(x: proxy.size.width / 2, y: proxy.size.height * 0.50)
+                    Text("今天想聊些什么？")
+                        .font(.system(size: 19, weight: .semibold))
+                        .minimumScaleFactor(0.7)
+                        .lineLimit(1)
+                        .frame(width: proxy.size.width - 32)
+                        .position(x: proxy.size.width / 2, y: proxy.size.height * 0.50)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { inputFocused = false }
@@ -188,8 +185,9 @@ struct ChatView: View {
                 MenuMark().stroke(style: StrokeStyle(lineWidth: 1.65, lineCap: .square))
                     .frame(width: 18, height: 13)
                     .frame(width: 44, height: 44)
-                    .background(Glass(radius: 22))
+                    .contentShape(Rectangle())
             }
+            .modifier(HeaderGlass(shape: Circle()))
             .accessibilityLabel("历史对话")
 
             Spacer(minLength: 0)
@@ -202,6 +200,7 @@ struct ChatView: View {
                 Button { store.autoplay.toggle() } label: {
                     Image(systemName: store.autoplay ? "speaker.wave.2" : "speaker.slash")
                         .font(.system(size: 18, weight: .medium)).frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel(store.autoplay ? "关闭自动朗读" : "开启自动朗读")
                 Button {
@@ -211,10 +210,11 @@ struct ChatView: View {
                     NewChatMark()
                         .stroke(style: StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
                         .frame(width: 20, height: 20).frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("开启新对话")
             }
-            .background(Glass(radius: 22))
+            .modifier(HeaderGlass(shape: Capsule()))
         }
         .foregroundStyle(Palette.ink)
         .buttonStyle(.plain)
@@ -465,7 +465,7 @@ struct ChatView: View {
                     Text(trimmed.isEmpty ? "暂无对话" : "没有匹配的对话")
                         .font(.system(size: 17, weight: .semibold))
                     if trimmed.isEmpty {
-                        Text("你与 DeepSeek 的对话\n将展示在这里")
+                        Text("你与汐光回信的对话\n将展示在这里")
                             .font(.system(size: 15)).lineSpacing(6).multilineTextAlignment(.center)
                             .foregroundStyle(Palette.muted)
                         Button { newChat() } label: {
