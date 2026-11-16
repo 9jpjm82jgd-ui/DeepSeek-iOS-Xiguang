@@ -161,18 +161,18 @@ struct MessageView: View {
                                     .padding(.vertical, 7)
                             }
                     } label: {
-                        Label(pending && message.text.isEmpty ? "深度思考中" : "深度思考", systemImage: "atom")
+                        Label(pending && !message.hasText ? "深度思考中" : "深度思考", systemImage: "atom")
                             .font(.system(size: 13, weight: .medium)).foregroundStyle(Palette.muted)
                     }
                 }
-                if pending && (searching || (message.text.isEmpty && message.reasoning.isEmpty)) {
+                if pending && (searching || (!message.hasText && message.reasoning.isEmpty)) {
                     HStack(spacing: 9) {
                         ProgressView().controlSize(.small)
                         Text(searching ? "正在搜索…" : (teamStatus ?? "正在生成…"))
                     }
                     .font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
-                if !message.text.isEmpty {
+                if message.hasText {
                     if pending {
                         Text(verbatim: message.text)
                             .font(.system(size: 16))
@@ -203,9 +203,9 @@ struct MessageView: View {
                 if !pending, let notice = message.teamNotice {
                     Text(notice).font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
-                if !pending {
+                if !pending && (message.hasText || onRetry != nil) {
                     HStack(spacing: 17) {
-                        if !message.text.isEmpty {
+                        if message.hasText {
                             CopyButton(text: message.text)
                             if let onRead {
                                 Button(action: onRead) {

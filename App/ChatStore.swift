@@ -173,7 +173,7 @@ final class ChatStore: ObservableObject {
         guard generations[id] == nil, let index = chats.firstIndex(where: { $0.id == id }) else { return }
         stopSpeech()
         chats[index].updated = Date()
-        let history = chats[index].messages.filter { $0.isUser || !$0.text.isEmpty }
+        let history = chats[index].messages.filter { $0.isUser || $0.hasText }
         let service = DeepSeekAPI(key: key)
         let teamStatus: String? = effort.flatMap { mode in
             mode.isUltra ? "\(mode.label) · 正在按问题分工…" : nil
@@ -205,6 +205,9 @@ final class ChatStore: ObservableObject {
                     self.setGeneration(latest, for: id)
                 }
                 try Task.checkCancellation()
+                if !result.hasText, result.issue == nil {
+                    result.issue = "未收到正文，可以重新生成。"
+                }
             } catch {
                 result.issue = Task.isCancelled ? "已停止生成" : error.localizedDescription
             }

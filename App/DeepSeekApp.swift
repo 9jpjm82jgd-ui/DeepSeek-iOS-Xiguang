@@ -39,6 +39,8 @@ struct ChatView: View {
     @State private var nameDraft = ""
     @State private var deleteTarget: Conversation?
     @State private var messageEdit: MessageEdit?
+    @State private var submittedEdit: (target: MessageEdit, text: String)?
+    @State private var transcriptRevision = UUID()
     @State private var holding = false
     @State private var photoLoading = false
 
@@ -79,13 +81,11 @@ struct ChatView: View {
         }
         .background(Palette.page.ignoresSafeArea())
         .tint(Palette.blue)
-        .sheet(item: $messageEdit) { edit in
+        .sheet(item: $messageEdit, onDismiss: resendSubmittedEdit) { edit in
             EditMessageSheet(originalText: edit.originalText,
                              onCancel: { messageEdit = nil }) { text in
-                let sent = store.resendEdited(edit.id, in: edit.chatID, text: text,
-                                              effort: activeEffort, search: webSearch)
-                if sent { messageEdit = nil }
-                return sent
+                submittedEdit = (target: edit, text: text)
+                messageEdit = nil
             }
         }
         .sheet(isPresented: $settings) {
@@ -244,6 +244,18 @@ struct ChatView: View {
         .padding(.bottom, 9)
     }
 
+    private func resendSubmittedEdit() {
+        guard let edit = submittedEdit else { return }
+        submittedEdit = nil
+        guard store.resendEdited(edit.target.id, in: edit.target.chatID, text: edit.text,
+                                 effort: activeEffort, search: webSearch) else {
+            store.error = "暂时无法重新发送，请确认这条消息仍在当前对话中。"
+            return
+        }
+        // A shorter history needs a fresh layout and scroll position after the editor closes.
+        transcriptRevision = UUID()
+    }
+
     private var transcript: some View {
         let completed = store.messages
         let generation = store.activeGeneration
@@ -287,7 +299,9 @@ struct ChatView: View {
                 }
             }
             .onAppear {
-                if store.messages.count > 2 { scroll.scrollTo("latest", anchor: .bottom) }
+                if pendingReply != nil || completed.count > 2 {
+                    scroll.scrollTo("latest", anchor: .bottom)
+                }
             }
             .onChange(of: pendingReply?.id) { _, id in
                 if id != nil { scroll.scrollTo("latest", anchor: .bottom) }
@@ -306,6 +320,7 @@ struct ChatView: View {
                 .padding(.bottom, 5)
             }
         }
+        .id(transcriptRevision)
         .id(store.selected)
     }
 
@@ -630,13 +645,12 @@ struct ChatView: View {
 private struct EditMessageSheet: View {
     let originalText: String
     let onCancel: () -> Void
-    let onSend: (String) -> Bool
+    let onSend: (String) -> Void
     @State private var text: String
-    @State private var sendFailed = false
     @FocusState private var focused: Bool
 
     init(originalText: String, onCancel: @escaping () -> Void,
-         onSend: @escaping (String) -> Bool) {
+         onSend: @escaping (String) -> Void) {
         self.originalText = originalText
         self.onCancel = onCancel
         self.onSend = onSend
@@ -664,15 +678,11 @@ private struct EditMessageSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("重新发送") {
-                        sendFailed = !onSend(text)
+                        focused = false
+                        onSend(trimmed)
                     }
                     .disabled(trimmed.isEmpty || trimmed == originalText)
                 }
-            }
-            .alert("暂时无法重新发送", isPresented: $sendFailed) {
-                Button("好", role: .cancel) {}
-            } message: {
-                Text("请确认这条消息仍在当前对话中，并等待当前操作结束后重试。")
             }
         }
         .defaultFocus($focused, true)
