@@ -224,18 +224,23 @@ struct ChatView: View {
     }
 
     private var transcript: some View {
-        ScrollViewReader { scroll in
+        let completed = store.messages
+        // Keep the row identity and its disclosure state as a streaming reply becomes a saved message.
+        let pendingReply = store.generating == store.selected && store.reply?.id != completed.last?.id
+            ? store.reply : nil
+        let messages = completed + (pendingReply.map { [$0] } ?? [])
+        return ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
-                    ForEach(store.messages) { message in
-                        MessageView(message: message, isReading: store.readingMessageID == message.id,
+                    ForEach(messages) { message in
+                        let pending = message.id == pendingReply?.id
+                        MessageView(message: message, pending: pending,
+                                    searching: pending && store.searching,
+                                    teamStatus: pending ? store.teamStatus : nil,
+                                    isReading: store.readingMessageID == message.id,
                                     onRead: { requireKey { store.toggleSpeech(for: message) } },
-                                    onRetry: store.messages.last?.id == message.id && !message.isUser && store.generating == nil
+                                    onRetry: completed.last?.id == message.id && !message.isUser && store.generating == nil
                                     ? { requireKey { store.retry(effort: activeEffort, search: webSearch) } } : nil)
-                    }
-                    if store.generating == store.selected, let reply = store.reply {
-                        MessageView(message: reply, pending: true, searching: store.searching,
-                                    teamStatus: store.teamStatus)
                     }
                     Color.clear.frame(height: 1).id("latest")
                 }

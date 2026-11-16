@@ -142,10 +142,11 @@ final class ChatStore: ObservableObject {
         teamStatus = effort.flatMap { mode in
             mode.isUltra ? "\(mode.label) · 正在按问题分工…" : nil
         }
-        reply = Message(isUser: false, text: "")
+        let pendingReply = Message(isUser: false, text: "")
+        reply = pendingReply
         persist()
         responseTask = Task {
-            var result = Message(isUser: false, text: "")
+            var result = pendingReply
             var lastUpdate = Date.distantPast
             do {
                 try Task.checkCancellation()
