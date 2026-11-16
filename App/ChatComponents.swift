@@ -112,6 +112,7 @@ struct NewChatMark: Shape {
 
 struct MessageView: View {
     let message: Message
+    let contentWidth: CGFloat
     var pending = false
     var searching = false
     var teamStatus: String?
@@ -180,7 +181,7 @@ struct MessageView: View {
                             .lineSpacing(4)
                             .textSelection(.enabled)
                     } else {
-                        MarkdownReply(text: message.text)
+                        MarkdownReply(text: message.text, contentWidth: contentWidth)
                             .equatable()
                     }
                 }
@@ -268,6 +269,7 @@ private struct CopyButton: View {
 
 private struct MarkdownReply: View, Equatable {
     let text: String
+    let contentWidth: CGFloat
 
     private struct Block {
         var language: String?
@@ -318,7 +320,7 @@ private struct MarkdownReply: View, Equatable {
                     .background(Palette.raised, in: RoundedRectangle(cornerRadius: 12))
                     .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.border.opacity(0.6), lineWidth: 0.5) }
                 } else if block.text.contains(where: { !$0.isWhitespace }) {
-                    FormattedMarkdownBlock(text: block.text)
+                    FormattedMarkdownBlock(text: block.text, contentWidth: contentWidth)
                         .equatable()
                 }
             }
@@ -328,12 +330,24 @@ private struct MarkdownReply: View, Equatable {
 
 private struct FormattedMarkdownBlock: View, Equatable {
     let text: String
+    let contentWidth: CGFloat
 
     var body: some View {
-        MarkdownView(Self.normalizedMathDelimiters(in: text))
-            .markdownFeatures([.links, .footnotes])
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        ViewThatFits(in: .horizontal) {
+            measuredMarkdown
+            ScrollView(.horizontal) {
+                measuredMarkdown
+            }
+        }
+        .frame(width: contentWidth, alignment: .leading)
+    }
+
+    private var measuredMarkdown: some View {
+        MarkdownWidthLayout(width: contentWidth) {
+            MarkdownView(Self.normalizedMathDelimiters(in: text))
+                .markdownFeatures([.links, .footnotes])
+                .textSelection(.enabled)
+        }
     }
 
     // Match inline code first so examples containing formula delimiters stay literal.
@@ -358,5 +372,20 @@ private struct FormattedMarkdownBlock: View, Equatable {
             }
         }
         return result as String
+    }
+}
+
+// Measure Markdown after proposing the visible width. The renderer may still report
+// a wider size for a table or an inline link/LaTeX segment that cannot wrap.
+private struct MarkdownWidthLayout: Layout {
+    let width: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(ProposedViewSize(width: width, height: nil)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                              proposal: ProposedViewSize(width: width, height: nil))
     }
 }

@@ -271,7 +271,7 @@ struct ChatView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         ForEach(messages) { message in
                             let pending = message.id == pendingReply?.id
-                            MessageView(message: message, pending: pending,
+                            MessageView(message: message, contentWidth: rowWidth, pending: pending,
                                         searching: pending && generation?.searching == true,
                                         teamStatus: pending ? generation?.teamStatus : nil,
                                         isReading: store.readingMessageID == message.id,
