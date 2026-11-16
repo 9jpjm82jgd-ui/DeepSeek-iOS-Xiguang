@@ -148,10 +148,11 @@ struct MessageView: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.leading, 37)
         } else {
+            let reasoning = message.reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
             VStack(alignment: .leading, spacing: 12) {
-                if !message.reasoning.isEmpty {
+                if !reasoning.isEmpty {
                     DisclosureGroup(isExpanded: $reasoningOpen) {
-                        Text(message.reasoning)
+                        Text(verbatim: reasoning)
                             .font(.system(size: 14)).foregroundStyle(Palette.muted)
                             .textSelection(.enabled)
                             .padding(.vertical, 9)
@@ -165,7 +166,7 @@ struct MessageView: View {
                             .font(.system(size: 13, weight: .medium)).foregroundStyle(Palette.muted)
                     }
                 }
-                if pending && (searching || (!message.hasText && message.reasoning.isEmpty)) {
+                if pending && (searching || (!message.hasText && reasoning.isEmpty)) {
                     HStack(spacing: 9) {
                         ProgressView().controlSize(.small)
                         Text(searching ? "正在搜索…" : (teamStatus ?? "正在生成…"))
@@ -174,7 +175,7 @@ struct MessageView: View {
                 }
                 if message.hasText {
                     if pending {
-                        Text(verbatim: message.text)
+                        Text(verbatim: message.text.trimmingCharacters(in: .whitespacesAndNewlines))
                             .font(.system(size: 16))
                             .lineSpacing(4)
                             .textSelection(.enabled)
@@ -316,7 +317,7 @@ private struct MarkdownReply: View, Equatable {
                     }
                     .background(Palette.raised, in: RoundedRectangle(cornerRadius: 12))
                     .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.border.opacity(0.6), lineWidth: 0.5) }
-                } else {
+                } else if block.text.contains(where: { !$0.isWhitespace }) {
                     FormattedMarkdownBlock(text: block.text)
                         .equatable()
                 }

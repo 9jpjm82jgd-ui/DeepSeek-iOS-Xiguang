@@ -262,62 +262,68 @@ struct ChatView: View {
         // Keep the row identity and its disclosure state as a streaming reply becomes a saved message.
         let pendingReply = generation?.reply.id != completed.last?.id ? generation?.reply : nil
         let messages = completed + (pendingReply.map { [$0] } ?? [])
-        return ScrollViewReader { scroll in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
-                    ForEach(messages) { message in
-                        let pending = message.id == pendingReply?.id
-                        MessageView(message: message, pending: pending,
-                                    searching: pending && generation?.searching == true,
-                                    teamStatus: pending ? generation?.teamStatus : nil,
-                                    isReading: store.readingMessageID == message.id,
-                                    onRead: { requireKey { store.toggleSpeech(for: message) } },
-                                    onRetry: completed.last?.id == message.id && !message.isUser && generation == nil
-                                    ? { requireKey { store.retry(effort: activeEffort, search: webSearch) } } : nil,
-                                    onEdit: message.isUser ? {
-                                        guard let chatID = store.selected else { return }
-                                        if store.activeGeneration != nil || store.working || store.recording || photoLoading {
-                                            store.error = "请等待当前操作结束后再编辑。"
-                                            return
-                                        }
-                                        requireKey {
-                                            inputFocused = false
-                                            messageEdit = MessageEdit(id: message.id, chatID: chatID, originalText: message.text)
-                                        }
-                                    } : nil)
+        let horizontalInset: CGFloat = 19
+        return GeometryReader { viewport in
+            let rowWidth = max(0, viewport.size.width - 2 * horizontalInset)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    // Use measured row heights when editing removes a large suffix of the conversation.
+                    VStack(alignment: .leading, spacing: 22) {
+                        ForEach(messages) { message in
+                            let pending = message.id == pendingReply?.id
+                            MessageView(message: message, pending: pending,
+                                        searching: pending && generation?.searching == true,
+                                        teamStatus: pending ? generation?.teamStatus : nil,
+                                        isReading: store.readingMessageID == message.id,
+                                        onRead: { requireKey { store.toggleSpeech(for: message) } },
+                                        onRetry: completed.last?.id == message.id && !message.isUser && generation == nil
+                                        ? { requireKey { store.retry(effort: activeEffort, search: webSearch) } } : nil,
+                                        onEdit: message.isUser ? {
+                                            guard let chatID = store.selected else { return }
+                                            if store.activeGeneration != nil || store.working || store.recording || photoLoading {
+                                                store.error = "请等待当前操作结束后再编辑。"
+                                                return
+                                            }
+                                            requireKey {
+                                                inputFocused = false
+                                                messageEdit = MessageEdit(id: message.id, chatID: chatID, originalText: message.text)
+                                            }
+                                        } : nil)
+                                .frame(width: rowWidth, alignment: .leading)
+                        }
+                        Color.clear.frame(height: 1).id("latest")
                     }
-                    Color.clear.frame(height: 1).id("latest")
+                    .padding(.horizontal, horizontalInset)
+                    .padding(.vertical, 12)
                 }
-                .padding(.horizontal, 19)
-                .padding(.vertical, 12)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .transaction { transaction in
-                if #available(iOS 18.0, *) {
-                    // Let the reader control the offset while streamed text changes the content height.
-                    transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+                .scrollDismissesKeyboard(.interactively)
+                .transaction { transaction in
+                    if #available(iOS 18.0, *) {
+                        // Let the reader control the offset while streamed text changes the content height.
+                        transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+                    }
                 }
-            }
-            .onAppear {
-                if pendingReply != nil || completed.count > 2 {
-                    scroll.scrollTo("latest", anchor: .bottom)
+                .onAppear {
+                    if pendingReply != nil || completed.count > 2 {
+                        scroll.scrollTo("latest", anchor: .bottom)
+                    }
                 }
-            }
-            .onChange(of: pendingReply?.id) { _, id in
-                if id != nil { scroll.scrollTo("latest", anchor: .bottom) }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                Button {
-                    scroll.scrollTo("latest", anchor: .bottom)
-                } label: {
-                    Image(systemName: "arrow.down").font(.system(size: 14, weight: .semibold))
-                        .frame(width: 33, height: 33).background(Glass(radius: 17))
-                        .contentShape(Circle())
+                .onChange(of: pendingReply?.id) { _, id in
+                    if id != nil { scroll.scrollTo("latest", anchor: .bottom) }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("跳到最新回复")
-                .padding(.trailing, 28)
-                .padding(.bottom, 5)
+                .overlay(alignment: .bottomTrailing) {
+                    Button {
+                        scroll.scrollTo("latest", anchor: .bottom)
+                    } label: {
+                        Image(systemName: "arrow.down").font(.system(size: 14, weight: .semibold))
+                            .frame(width: 33, height: 33).background(Glass(radius: 17))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("跳到最新回复")
+                    .padding(.trailing, 28)
+                    .padding(.bottom, 5)
+                }
             }
         }
         .id(transcriptRevision)
