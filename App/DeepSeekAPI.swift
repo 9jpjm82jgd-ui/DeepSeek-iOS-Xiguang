@@ -3,19 +3,25 @@ import Foundation
 enum ThinkingEffort: String, CaseIterable, Hashable, Sendable {
     case low, high, max
     case ultraX5 = "ultra"
-    case ultraX10, ultraX20
+    case ultraX10, ultraX20, ultraSmart
 
-    var requestCount: Int {
+    static let maxUltraRequestCount = 20
+
+    var fixedRequestCount: Int? {
         switch self {
         case .low, .high, .max: return 1
         case .ultraX5: return 5
         case .ultraX10: return 10
-        case .ultraX20: return 20
+        case .ultraX20: return Self.maxUltraRequestCount
+        case .ultraSmart: return nil
         }
     }
 
-    var isUltra: Bool { requestCount > 1 }
-    var label: String { isUltra ? "Ultra X\(requestCount)" : rawValue.capitalized }
+    var isUltra: Bool { fixedRequestCount.map { $0 > 1 } ?? true }
+    var label: String {
+        guard let requestCount = fixedRequestCount else { return "Ultra Smart" }
+        return isUltra ? "Ultra X\(requestCount)" : rawValue.capitalized
+    }
     var apiValue: String { isUltra ? "max" : rawValue }
 }
 
@@ -56,7 +62,7 @@ struct DeepSeekAPI: Sendable {
     static let model = "deepseek-flash"
     static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.httpMaximumConnectionsPerHost = ThinkingEffort.ultraX20.requestCount - 1
+        config.httpMaximumConnectionsPerHost = ThinkingEffort.maxUltraRequestCount - 1
         config.timeoutIntervalForRequest = 180
         config.timeoutIntervalForResource = 600
         return URLSession(configuration: config, delegate: SameOrigin(), delegateQueue: nil)
@@ -145,6 +151,7 @@ struct DeepSeekAPI: Sendable {
 
     private struct TeamPlan: Decodable {
         let tasks: [TeamAssignment]
+        let followUpCount: Int?
     }
 
     private struct TeamRound: Sendable {
@@ -157,17 +164,21 @@ struct DeepSeekAPI: Sendable {
     private func collectUltraNotes(from messages: [Message], effort: ThinkingEffort,
                                    onUpdate: @MainActor (Update) -> Void) async throws -> [TeamNote] {
         // Two coordination calls and the final streaming reply count toward the tier's budget.
-        let analysisCount = effort.requestCount - 3
-        let firstCount = (analysisCount + 1) / 2
-        let followUpCount = analysisCount - firstCount
-        let firstPlan = try await planTeam(messages, count: firstCount, priorNotes: nil)
-        let firstRound = try await runTeam(firstPlan, messages: messages, idOffset: 1, priorNotes: nil) { completed in
+        let fixedAnalysisCount = effort.fixedRequestCount.map { $0 - 3 }
+        let fixedFirstCount = fixedAnalysisCount.map { ($0 + 1) / 2 }
+        let firstPlan = try await planTeam(messages, count: fixedFirstCount, priorNotes: nil)
+        let firstCount = firstPlan.tasks.count
+        guard let followUpCount = fixedAnalysisCount.map({ $0 - firstCount }) ?? firstPlan.followUpCount else {
+            throw Failure(message: "Ultra Smart 的首轮分工缺少补查路数。")
+        }
+        let analysisCount = firstCount + followUpCount
+        let firstRound = try await runTeam(firstPlan.tasks, messages: messages, idOffset: 1, priorNotes: nil) { completed in
             onUpdate(Update(teamStatus: "\(effort.label) · 首轮分析 \(completed)/\(firstCount)"))
         }
 
         await onUpdate(Update(teamStatus: "\(effort.label) · 检查首轮结论并分配补查任务…"))
         let followUpPlan = try await planTeam(messages, count: followUpCount, priorNotes: firstRound.notes)
-        let followUpRound = try await runTeam(followUpPlan, messages: messages, idOffset: firstCount + 1,
+        let followUpRound = try await runTeam(followUpPlan.tasks, messages: messages, idOffset: firstCount + 1,
                                               priorNotes: firstRound.notes) { completed in
             onUpdate(Update(teamStatus: "\(effort.label) · 中途补查 \(completed)/\(followUpCount)"))
         }
@@ -184,7 +195,7 @@ struct DeepSeekAPI: Sendable {
         return notes
     }
 
-    private func planTeam(_ messages: [Message], count: Int, priorNotes: [TeamNote]?) async throws -> [TeamAssignment] {
+    private func planTeam(_ messages: [Message], count: Int?, priorNotes: [TeamNote]?) async throws -> TeamPlan {
         let objective: String
         if priorNotes != nil {
             objective = """
@@ -198,10 +209,26 @@ struct DeepSeekAPI: Sendable {
             让每项任务有具体的调查目标和交付要求，避免拆成重复的泛泛分析。首轮 sourceIDs 使用空数组。
             """
         }
+        let maxAnalysisCount = ThinkingEffort.maxUltraRequestCount - 3
+        let sizing: String
+        if let count {
+            sizing = """
+            请输出一个 JSON 对象，格式为 {"tasks":[{"role":"简短角色名","instruction":"给该分析者的具体指令","sourceIDs":[1]}]}。
+            tasks 必须恰好包含 \(count) 项。
+            """
+        } else {
+            sizing = """
+            在同一次规划里评估题目复杂度，选出能覆盖关键问题的最少分析路数。
+            tasks 包含首轮分析分工，followUpCount 是留给后续补查的整数路数。
+            首轮和补查各至少 1 路，两者合计最多 \(maxAnalysisCount) 路。简单问题各 1 路即可；
+            只有存在明确而独立的分析方向或需要交叉验证的风险时才增加。
+            请输出一个 JSON 对象，格式为 {"tasks":[{"role":"简短角色名","instruction":"具体的首轮任务","sourceIDs":[]}],"followUpCount":1}。
+            """
+        }
         let system = """
         \(objective)
-        请输出一个 JSON 对象，格式为 {"tasks":[{"role":"简短角色名","instruction":"给该分析者的具体指令","sourceIDs":[1]}]}。
-        tasks 必须恰好包含 \(count) 项，role 和 instruction 均不能为空。除 JSON 对象外不要输出其他内容。
+        \(sizing)
+        role 和 instruction 均不能为空。除 JSON 对象外不要输出其他内容。
         """
         let history: [Message]
         if let priorNotes {
@@ -211,14 +238,23 @@ struct DeepSeekAPI: Sendable {
         }
 
         let text = try await teamCompletion(history, system: system, jsonOutput: true)
+        let phase = priorNotes == nil ? "首轮分工" : "中途补查"
+        let invalidPlan = Failure(message: "Ultra 的\(phase)未返回有效任务清单。可以重新生成。")
         guard let plan = try? JSONDecoder().decode(TeamPlan.self, from: Data(text.utf8)),
-              plan.tasks.count == count,
               plan.tasks.allSatisfy({ !$0.role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                   && !$0.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
-            let phase = priorNotes == nil ? "首轮分工" : "中途补查"
-            throw Failure(message: "Ultra 的\(phase)未返回有效任务清单。可以重新生成。")
+            throw invalidPlan
         }
-        return plan.tasks
+        if let count {
+            guard plan.tasks.count == count else { throw invalidPlan }
+        } else {
+            guard let followUpCount = plan.followUpCount,
+                  (1..<maxAnalysisCount).contains(followUpCount),
+                  (1...(maxAnalysisCount - followUpCount)).contains(plan.tasks.count) else {
+                throw invalidPlan
+            }
+        }
+        return plan
     }
 
     private func runTeam(_ assignments: [TeamAssignment], messages: [Message], idOffset: Int, priorNotes: [TeamNote]?,

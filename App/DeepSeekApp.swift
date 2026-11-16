@@ -320,11 +320,10 @@ struct ChatView: View {
                         UISelectionFeedbackGenerator().selectionChanged()
                     }
                 } label: {
-                    let title = effort.isUltra ? "\(effort.label) · \(effort.requestCount) 次 API 调用" : effort.label
                     if activeEffort == effort {
-                        Label(title, systemImage: "checkmark")
+                        Label(effort.label, systemImage: "checkmark")
                     } else {
-                        Text(title)
+                        Text(effort.label)
                     }
                 }
             }
