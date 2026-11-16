@@ -24,7 +24,7 @@ app="$temp/DerivedData/Build/Products/Release-iphoneos/DeepSeekAPI.app"
 binary="$app/DeepSeekAPI"
 test -s "$binary"
 test -s "$app/Info.plist"
-xcrun lipo "$binary" -verify_arch arm64
+xcrun lipo -verify_arch arm64 "$binary"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist")" = iPhoneOS
 
 if /usr/bin/codesign -d "$app" >/dev/null 2>&1; then
