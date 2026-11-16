@@ -12,6 +12,7 @@ final class ChatStore: ObservableObject {
     @Published private(set) var working = false
     @Published private(set) var searching = false
     @Published private(set) var recording = false
+    @Published private(set) var readingMessageID: UUID?
     @Published var error: String?
     @Published var key = ""
     @Published var draft = ""
@@ -27,6 +28,7 @@ final class ChatStore: ObservableObject {
     private var responseTask: Task<Void, Never>?
     private var recorder: AVAudioRecorder?
     private var player: AVAudioPlayer?
+    private var playbackDelegate: PlaybackDelegate?
     private var speechTask: Task<Void, Never>?
     private var speechID: UUID?
     private var mayWriteHistory = true
@@ -168,7 +170,7 @@ final class ChatStore: ObservableObject {
             self.reply = nil
             self.searching = false
             self.responseTask = nil
-            if self.autoplay, self.selected == id, result.issue == nil { self.speak(result.text) }
+            if self.autoplay, self.selected == id, result.issue == nil { self.speak(result) }
         }
     }
 
@@ -256,36 +258,70 @@ final class ChatStore: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
-    func speak(_ text: String) {
-        guard !key.isEmpty, !text.isEmpty, !recording else { return }
+    func toggleSpeech(for message: Message) {
+        if readingMessageID == message.id {
+            stopSpeech()
+        } else {
+            speak(message)
+        }
+    }
+
+    private func speak(_ message: Message) {
+        guard !key.isEmpty, !message.text.isEmpty, !recording else { return }
         stopSpeech()
         let id = UUID()
         let service = DeepSeekAPI(key: key)
         let voice = UserDefaults.standard.string(forKey: "voice") ?? "stella"
+        let text = String(message.text.prefix(8000))
         speechID = id
+        readingMessageID = message.id
         speechTask = Task {
             do {
-                let audio = try await service.speech(String(text.prefix(8000)), voice: voice)
+                let audio = try await service.speech(text, voice: voice)
                 try Task.checkCancellation()
-                guard self.speechID == id, !audio.isEmpty else { return }
+                guard self.speechID == id else { return }
+                guard !audio.isEmpty else {
+                    throw DeepSeekAPI.Failure(message: "DeepSeek 未返回可朗读的音频。")
+                }
+                let player = try AVAudioPlayer(data: Self.wav(audio))
+                let delegate = PlaybackDelegate { [weak self] success in
+                    Task { @MainActor in
+                        guard let self, self.speechID == id else { return }
+                        self.stopSpeech()
+                        if !success { self.error = "朗读音频播放失败。" }
+                    }
+                }
+                self.player = player
+                self.playbackDelegate = delegate
+                player.delegate = delegate
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playback)
                 try session.setActive(true)
-                let player = try AVAudioPlayer(data: Self.wav(audio))
-                self.player = player
-                player.play()
+                guard player.play() else {
+                    throw DeepSeekAPI.Failure(message: "无法播放朗读音频。")
+                }
+                self.speechTask = nil
             } catch {
-                if !Task.isCancelled, self.speechID == id { self.error = error.localizedDescription }
+                guard self.speechID == id else { return }
+                let cancelled = Task.isCancelled
+                self.stopSpeech()
+                if !cancelled { self.error = error.localizedDescription }
             }
         }
     }
 
     func stopSpeech() {
         speechID = nil
+        readingMessageID = nil
         speechTask?.cancel()
         speechTask = nil
-        player?.stop()
+        if let player {
+            player.delegate = nil
+            player.stop()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
         player = nil
+        playbackDelegate = nil
     }
 
     private static func wav(_ pcm: Data) -> Data {
@@ -316,6 +352,22 @@ final class ChatStore: ObservableObject {
                                                     withIntermediateDirectories: true)
             try JSONEncoder().encode(chats).write(to: historyURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch { self.error = "无法保存本机对话。\(error.localizedDescription)" }
+    }
+}
+
+private final class PlaybackDelegate: NSObject, AVAudioPlayerDelegate {
+    private let didEnd: @Sendable (Bool) -> Void
+
+    init(didEnd: @escaping @Sendable (Bool) -> Void) {
+        self.didEnd = didEnd
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        didEnd(flag)
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        didEnd(false)
     }
 }
 

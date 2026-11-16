@@ -48,6 +48,7 @@ struct TogglePill: View {
     var body: some View {
         Button {
             isOn.toggle()
+            if isOn { UISelectionFeedbackGenerator().selectionChanged() }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: symbol).font(.system(size: 16, weight: .medium))
@@ -137,8 +138,10 @@ struct MessageView: View {
     let message: Message
     var pending = false
     var searching = false
+    var isReading = false
     var onRead: (() -> Void)?
     var onRetry: (() -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var reasoningOpen = true
 
     var body: some View {
@@ -204,11 +207,16 @@ struct MessageView: View {
                 if !pending {
                     HStack(spacing: 17) {
                         if !message.text.isEmpty {
-                            Button { UIPasteboard.general.string = message.text } label: { Image(systemName: "document.on.document") }
-                                .accessibilityLabel("复制回复")
+                            CopyButton(text: message.text)
                             if let onRead {
-                                Button(action: onRead) { Image(systemName: "speaker.wave.2") }
-                                    .accessibilityLabel("朗读回复")
+                                Button(action: onRead) {
+                                    Image(systemName: isReading ? "speaker.wave.3" : "speaker.wave.2")
+                                        .symbolEffect(.variableColor.iterative, options: .repeating,
+                                                      isActive: isReading && !reduceMotion)
+                                        .foregroundStyle(isReading ? Palette.blue : Palette.muted)
+                                        .frame(width: 23)
+                                }
+                                .accessibilityLabel(isReading ? "停止朗读" : "朗读回复")
                             }
                             ShareLink(item: message.text) { Image(systemName: "square.and.arrow.up") }
                                 .accessibilityLabel("分享回复")
@@ -224,6 +232,36 @@ struct MessageView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct CopyButton: View {
+    let text: String
+    var showsLabel = false
+    @State private var copyToken: UUID?
+
+    var body: some View {
+        let copied = copyToken != nil
+        let symbol = copied ? "checkmark" : "document.on.document"
+        Button {
+            UIPasteboard.general.string = text
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            copyToken = UUID()
+        } label: {
+            if showsLabel {
+                Label(copied ? "已复制" : "复制", systemImage: symbol)
+            } else {
+                Image(systemName: symbol).frame(width: 19)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(showsLabel ? "复制代码" : "复制回复")
+        .accessibilityValue(copied ? "已复制" : "")
+        .task(id: copyToken) {
+            guard let token = copyToken else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled, copyToken == token { copyToken = nil }
         }
     }
 }
@@ -265,10 +303,7 @@ private struct MarkdownReply: View {
                         HStack {
                             Text(language.isEmpty ? "代码" : language)
                             Spacer()
-                            Button { UIPasteboard.general.string = block.text } label: {
-                                Label("复制", systemImage: "document.on.document")
-                            }
-                            .buttonStyle(.plain)
+                            CopyButton(text: block.text, showsLabel: true)
                         }
                         .font(.system(size: 12))
                         .foregroundStyle(Palette.muted)

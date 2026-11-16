@@ -1,3 +1,5 @@
+import AVFoundation
+import Combine
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -144,6 +146,12 @@ struct ChatView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background, store.recording { Task { await store.finishRecording(discard: true) } }
         }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: RunLoop.main)) { notification in
+            guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  type == AVAudioSession.InterruptionType.began.rawValue else { return }
+            store.stopSpeech()
+        }
     }
 
     private var chatPage: some View {
@@ -193,7 +201,10 @@ struct ChatView: View {
                         .font(.system(size: 18, weight: .medium)).frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(store.autoplay ? "关闭自动朗读" : "开启自动朗读")
-                Button { newChat() } label: {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    newChat()
+                } label: {
                     NewChatMark()
                         .stroke(style: StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
                         .frame(width: 20, height: 20).frame(width: 44, height: 44)
@@ -214,7 +225,8 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     ForEach(store.messages) { message in
-                        MessageView(message: message, onRead: { store.speak(message.text) },
+                        MessageView(message: message, isReading: store.readingMessageID == message.id,
+                                    onRead: { requireKey { store.toggleSpeech(for: message) } },
                                     onRetry: store.messages.last?.id == message.id && !message.isUser && store.generating == nil
                                     ? { requireKey { store.retry(thinking: thinking, search: webSearch) } } : nil)
                     }
