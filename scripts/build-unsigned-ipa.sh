@@ -4,7 +4,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo"
 if [[ "$(uname -s)" != Darwin ]] || ! command -v xcodebuild >/dev/null; then
-  echo "需�?macOS �?Xcode。Windows 可通过仓库中的 GitHub Actions 工作流编译�? >&2
+  echo "需要 macOS 和 Xcode。Windows 可通过仓库中的 GitHub Actions 工作流编译。" >&2
   exit 1
 fi
 
