@@ -140,7 +140,7 @@ final class ChatStore: ObservableObject {
         generating = id
         searching = false
         teamStatus = effort.flatMap { mode in
-            mode.isUltra ? "\(mode.label) · 分析进度 0/\(mode.requestCount - 1)" : nil
+            mode.isUltra ? "\(mode.label) · 正在按问题分工…" : nil
         }
         reply = Message(isUser: false, text: "")
         persist()
