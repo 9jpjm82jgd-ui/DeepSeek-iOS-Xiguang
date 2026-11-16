@@ -48,7 +48,7 @@ struct TogglePill: View {
     var body: some View {
         Button {
             isOn.toggle()
-            if isOn { UISelectionFeedbackGenerator().selectionChanged() }
+            UISelectionFeedbackGenerator().selectionChanged()
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: symbol).font(.system(size: 16, weight: .medium))
@@ -138,6 +138,7 @@ struct MessageView: View {
     let message: Message
     var pending = false
     var searching = false
+    var teamStatus: String?
     var isReading = false
     var onRead: (() -> Void)?
     var onRetry: (() -> Void)?
@@ -182,7 +183,7 @@ struct MessageView: View {
                 if pending && (searching || (message.text.isEmpty && message.reasoning.isEmpty)) {
                     HStack(spacing: 9) {
                         ProgressView().controlSize(.small)
-                        Text(searching ? "正在搜索…" : "正在生成…")
+                        Text(searching ? "正在搜索…" : (teamStatus ?? "正在生成…"))
                     }
                     .font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
@@ -203,6 +204,9 @@ struct MessageView: View {
                 }
                 if let issue = message.issue {
                     Text(issue).font(.system(size: 13)).foregroundStyle(Palette.muted)
+                }
+                if !pending, let notice = message.teamNotice {
+                    Text(notice).font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
                 if !pending {
                     HStack(spacing: 17) {

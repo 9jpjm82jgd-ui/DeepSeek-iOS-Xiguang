@@ -15,6 +15,7 @@ struct DeepSeekApp: App {
 struct ChatView: View {
     @StateObject private var store = ChatStore()
     @AppStorage("thinking") private var thinking = true
+    @AppStorage("thinkingEffort") private var thinkingEffort = ThinkingEffort.high
     @AppStorage("search") private var webSearch = true
     @AppStorage("richLayout") private var richLayout = true
     @Environment(\.scenePhase) private var scenePhase
@@ -37,6 +38,8 @@ struct ChatView: View {
     private var canSend: Bool {
         !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.attachments.isEmpty
     }
+
+    private var activeEffort: ThinkingEffort? { thinking ? thinkingEffort : nil }
 
     var body: some View {
         GeometryReader { geometry in
@@ -228,10 +231,11 @@ struct ChatView: View {
                         MessageView(message: message, isReading: store.readingMessageID == message.id,
                                     onRead: { requireKey { store.toggleSpeech(for: message) } },
                                     onRetry: store.messages.last?.id == message.id && !message.isUser && store.generating == nil
-                                    ? { requireKey { store.retry(thinking: thinking, search: webSearch) } } : nil)
+                                    ? { requireKey { store.retry(effort: activeEffort, search: webSearch) } } : nil)
                     }
                     if store.generating == store.selected, let reply = store.reply {
-                        MessageView(message: reply, pending: true, searching: store.searching)
+                        MessageView(message: reply, pending: true, searching: store.searching,
+                                    teamStatus: store.teamStatus)
                     }
                     Color.clear.frame(height: 1).id("latest")
                 }
@@ -285,7 +289,12 @@ struct ChatView: View {
                 }
             }
             HStack(spacing: 8) {
-                TogglePill(label: "深度思考", symbol: "atom", isOn: $thinking)
+                HStack(spacing: 1) {
+                    TogglePill(label: activeEffort?.isUltra == true ? thinkingEffort.label : "深度思考",
+                               symbol: "atom", isOn: $thinking)
+                        .accessibilityValue(activeEffort?.label ?? "关闭")
+                    effortMenu
+                }
                 TogglePill(label: "智能搜索", symbol: "globe", isOn: $webSearch)
                 Spacer(minLength: 0)
                 attachmentMenu
@@ -299,6 +308,35 @@ struct ChatView: View {
         .padding(.horizontal, 12)
         .padding(.top, 5)
         .padding(.bottom, 0)
+    }
+
+    private var effortMenu: some View {
+        Menu {
+            ForEach(ThinkingEffort.allCases, id: \.self) { effort in
+                Button {
+                    if thinkingEffort != effort || !thinking {
+                        thinkingEffort = effort
+                        thinking = true
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    }
+                } label: {
+                    let title = effort.isUltra ? "\(effort.label) · \(effort.requestCount) 次 API 调用" : effort.label
+                    if activeEffort == effort {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(thinking ? Palette.blue : Palette.muted)
+                .frame(width: 25, height: 32)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("思考强度")
+        .accessibilityValue(activeEffort?.label ?? "关闭")
     }
 
     @ViewBuilder private var attachmentStrip: some View {
@@ -358,7 +396,7 @@ struct ChatView: View {
             Button {
                 requireKey {
                     inputFocused = false
-                    store.send(thinking: thinking, search: webSearch)
+                    store.send(effort: activeEffort, search: webSearch)
                 }
             } label: { actionImage("arrow.up", blue: true) }
                 .buttonStyle(.plain).accessibilityLabel("发送")

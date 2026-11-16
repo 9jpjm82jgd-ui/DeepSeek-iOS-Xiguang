@@ -11,6 +11,7 @@ final class ChatStore: ObservableObject {
     @Published private(set) var reply: Message?
     @Published private(set) var working = false
     @Published private(set) var searching = false
+    @Published private(set) var teamStatus: String?
     @Published private(set) var recording = false
     @Published private(set) var readingMessageID: UUID?
     @Published var error: String?
@@ -98,7 +99,7 @@ final class ChatStore: ObservableObject {
         persist()
     }
 
-    func send(thinking: Bool, search: Bool) {
+    func send(effort: ThinkingEffort?, search: Bool) {
         guard generating == nil, !working, !recording, !key.isEmpty else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return }
@@ -117,20 +118,20 @@ final class ChatStore: ObservableObject {
         }
         draft = ""
         attachments = []
-        generate(id, thinking: thinking, search: search)
+        generate(id, effort: effort, search: search)
     }
 
-    func retry(thinking: Bool, search: Bool) {
+    func retry(effort: ThinkingEffort?, search: Bool) {
         guard generating == nil, !working, !recording, !key.isEmpty,
               let selected, let index = chats.firstIndex(where: { $0.id == selected }),
               let last = chats[index].messages.last, !last.isUser else { return }
         chats[index].messages.removeLast()
-        generate(selected, thinking: thinking, search: search)
+        generate(selected, effort: effort, search: search)
     }
 
     func stop() { responseTask?.cancel() }
 
-    private func generate(_ id: UUID, thinking: Bool, search: Bool) {
+    private func generate(_ id: UUID, effort: ThinkingEffort?, search: Bool) {
         guard let index = chats.firstIndex(where: { $0.id == id }) else { return }
         stopSpeech()
         chats[index].updated = Date()
@@ -138,6 +139,9 @@ final class ChatStore: ObservableObject {
         let service = DeepSeekAPI(key: key)
         generating = id
         searching = false
+        teamStatus = effort.flatMap { mode in
+            mode.isUltra ? "\(mode.label) · 分析进度 0/\(mode.requestCount - 1)" : nil
+        }
         reply = Message(isUser: false, text: "")
         persist()
         responseTask = Task {
@@ -145,11 +149,13 @@ final class ChatStore: ObservableObject {
             var lastUpdate = Date.distantPast
             do {
                 try Task.checkCancellation()
-                try await service.stream(history, thinking: thinking, search: search) { event in
+                try await service.stream(history, effort: effort, search: search) { event in
                     result.text += event.text
                     result.reasoning += event.reasoning
                     if let toolHistory = event.toolHistory { result.toolHistory = toolHistory }
                     if let searching = event.searching { self.searching = searching }
+                    if let status = event.teamStatus { self.teamStatus = status }
+                    if let notice = event.teamNotice { result.teamNotice = notice }
                     for source in event.sources where !result.sources.contains(where: { $0.url == source.url }) {
                         result.sources.append(source)
                     }
@@ -169,6 +175,7 @@ final class ChatStore: ObservableObject {
             self.generating = nil
             self.reply = nil
             self.searching = false
+            self.teamStatus = nil
             self.responseTask = nil
             if self.autoplay, self.selected == id, result.issue == nil { self.speak(result) }
         }
