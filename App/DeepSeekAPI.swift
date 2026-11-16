@@ -1,0 +1,236 @@
+import Foundation
+
+struct Attachment: Codable, Identifiable {
+    var id = UUID()
+    let name: String
+    let remoteID: String
+    let isPhoto: Bool
+}
+
+struct Source: Codable, Hashable {
+    let title: String
+    let url: URL
+}
+
+struct Message: Codable, Identifiable {
+    var id = UUID()
+    var isUser: Bool
+    var text: String
+    var reasoning = ""
+    var attachments: [Attachment] = []
+    var sources: [Source] = []
+    var toolHistory: Data?
+    var issue: String?
+}
+
+struct Conversation: Codable, Identifiable {
+    var id = UUID()
+    var title = "新对话"
+    var updated = Date()
+    var messages: [Message] = []
+}
+
+struct DeepSeekAPI {
+    let key: String
+    static let root = URL(string: "https://api.deepseek.com")!
+    static let model = "deepseek-flash"
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 180
+        config.timeoutIntervalForResource = 600
+        return URLSession(configuration: config, delegate: SameOrigin(), delegateQueue: nil)
+    }()
+
+    private final class SameOrigin: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    struct Update {
+        var text = ""
+        var reasoning = ""
+        var sources: [Source] = []
+        var toolHistory: Data?
+        var searching: Bool?
+        var finish: String?
+    }
+
+    func stream(_ messages: [Message], thinking: Bool, search: Bool,
+                onUpdate: @MainActor (Update) -> Void) async throws {
+        let payload = try Self.chatPayload(messages, thinking: thinking, search: search)
+        let request = try jsonRequest("chat/completions", payload)
+        let (bytes, response) = try await Self.session.bytes(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            var errorBody = Data()
+            for try await byte in bytes {
+                errorBody.append(byte)
+                if errorBody.count >= 8192 { break }
+            }
+            throw Self.httpFailure(status, body: errorBody)
+        }
+
+        var finishReason: String?
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard line.hasPrefix("data:") else { continue }
+            let data = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if data == "[DONE]" {
+                guard finishReason != nil else { break }
+                return
+            }
+            guard !data.isEmpty else { continue }
+            let update = try Self.decodeEvent(Data(data.utf8))
+            if let finish = update.finish { finishReason = finish }
+            await onUpdate(update)
+        }
+        throw Failure(message: "回复连接提前结束。可以重新生成。")
+    }
+
+    static func chatPayload(_ messages: [Message], thinking: Bool, search: Bool) throws -> [String: Any] {
+        let history: [[String: Any]] = try messages.map { message in
+            if message.isUser, !message.attachments.isEmpty {
+                var parts: [[String: Any]] = message.attachments.map {
+                    ["type": "file", "file_id": $0.remoteID]
+                }
+                if !message.text.isEmpty { parts.append(["type": "text", "text": message.text]) }
+                return ["role": "user", "content": parts]
+            }
+            var entry: [String: Any] = ["role": message.isUser ? "user" : "assistant", "content": message.text]
+            if let history = message.toolHistory, !message.isUser {
+                entry["server_tool_calls"] = try JSONSerialization.jsonObject(with: history)
+            }
+            return entry
+        }
+        var tools = [["type": "deepseek_read_url"]]
+        if search { tools.insert(["type": "deepseek_web_search"], at: 0) }
+        return [
+            "model": model,
+            "messages": history,
+            "stream": true,
+            "thinking": ["type": thinking ? "enabled" : "disabled"],
+            "tools": tools
+        ]
+    }
+
+    static func decodeEvent(_ data: Data) throws -> Update {
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw Failure(message: "API 返回了无法识别的数据。")
+        }
+        if let error = json["error"] as? [String: Any] {
+            throw Failure(message: (error["message"] as? String) ?? "DeepSeek 流式请求失败。")
+        }
+        guard let choice = (json["choices"] as? [[String: Any]])?.first else { return Update() }
+        let delta = choice["delta"] as? [String: Any] ?? [:]
+        let finish = choice["finish_reason"] as? String
+        if finish == "content_filter" { throw Failure(message: "回复已被 DeepSeek 的内容审核拦截。") }
+        let event = choice["server_tool_event"] as? [String: Any]
+        let searchEvent = event?["type"] as? String
+        let tools = delta["server_tool_calls"] as? [[String: Any]]
+        let annotations = delta["annotations"] as? [[String: Any]] ?? []
+        let sources: [Source] = annotations.compactMap { annotation in
+            let item = (annotation["url_citation"] as? [String: Any]) ?? annotation
+            guard let raw = item["url"] as? String, let url = URL(string: raw),
+                  ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return nil }
+            return Source(title: (item["title"] as? String) ?? url.host ?? raw, url: url)
+        }
+        return Update(
+            text: delta["content"] as? String ?? "",
+            reasoning: delta["reasoning_content"] as? String ?? "",
+            sources: sources,
+            toolHistory: try tools.map { try JSONSerialization.data(withJSONObject: $0) },
+            searching: searchEvent == "call_started" ? true : (searchEvent == "call_completed" ? false : nil),
+            finish: finish
+        )
+    }
+
+    func upload(name: String, mime: String, data: Data, photo: Bool, rich: Bool) async throws -> Attachment {
+        let ext = (name as NSString).pathExtension.lowercased()
+        let parsedDocument = ["pdf", "doc", "docx", "ppt", "pptx", "bmp", "tif", "tiff"].contains(ext)
+        let purpose = parsedDocument && !photo
+            ? (rich ? "rich_layout_recognition" : "text_recognition")
+            : "user_data"
+        let request = try multipart("files", fields: ["purpose": purpose], name: name, mime: mime, data: data)
+        struct Uploaded: Decodable { let id: String }
+        let uploaded = try JSONDecoder().decode(Uploaded.self, from: await perform(request))
+        return Attachment(name: name, remoteID: uploaded.id, isPhoto: photo)
+    }
+
+    func transcribe(_ data: Data) async throws -> String {
+        let request = try multipart("v1/tools/asr", fields: [:], name: "speech.wav", mime: "audio/wav", data: data)
+        struct Transcript: Decodable { let text: String }
+        return try JSONDecoder().decode(Transcript.self, from: await perform(request)).text
+    }
+
+    func speech(_ text: String, voice: String) async throws -> Data {
+        let request = try jsonRequest("v1/tools/tts", [
+            "text": text, "voice_id": voice, "format": "pcm", "filter_markdown": true
+        ])
+        return try await perform(request)
+    }
+
+    private func request(_ path: String) throws -> URLRequest {
+        guard !key.isEmpty else { throw Failure(message: "请先在设置中填写 DeepSeek API Key。") }
+        let url = path.split(separator: "/").reduce(Self.root) { url, component in
+            url.appendingPathComponent(String(component))
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    private func jsonRequest(_ path: String, _ payload: [String: Any]) throws -> URLRequest {
+        var request = try request(path)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        return request
+    }
+
+    private func multipart(_ path: String, fields: [String: String], name: String,
+                           mime: String, data: Data) throws -> URLRequest {
+        var request = try request(path)
+        let boundary = "DeepSeek-" + UUID().uuidString
+        let safeName = name.replacingOccurrences(of: "[\r\n\"\\\\]", with: "_", options: .regularExpression)
+        var body = Data()
+        for (field, value) in fields {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(field)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\nContent-Type: \(mime)\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        return request
+    }
+
+    private func perform(_ request: URLRequest) async throws -> Data {
+        let (data, response) = try await Self.session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { throw Self.httpFailure(status, body: data) }
+        return data
+    }
+
+    private static func httpFailure(_ status: Int, body: Data) -> Failure {
+        switch status {
+        case 401: return Failure(message: "API Key 无效或已失效。请在设置中检查。")
+        case 402: return Failure(message: "DeepSeek API 账户余额不足。")
+        case 413: return Failure(message: "附件超出 API 允许的大小。")
+        case 429: return Failure(message: "请求太频繁。请稍后重试。")
+        default:
+            let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+            let error = json?["error"] as? [String: Any]
+            let detail = (error?["message"] as? String) ?? (json?["message"] as? String)
+            return Failure(message: "DeepSeek API 错误（\(status)）" + (detail.map { "：\($0)" } ?? ""))
+        }
+    }
+}
