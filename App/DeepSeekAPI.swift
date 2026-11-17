@@ -159,7 +159,7 @@ struct DeepSeekAPI: Sendable {
                 if let batch = pending, clock.now >= nextUpdate || update.searching != nil || update.finish != nil {
                     await onUpdate(batch)
                     pending = nil
-                    nextUpdate = clock.now.advanced(by: .milliseconds(100))
+                    nextUpdate = clock.now.advanced(by: .milliseconds(25))
                 }
             }
         } catch {
