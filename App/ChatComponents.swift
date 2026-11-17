@@ -123,6 +123,7 @@ struct MessageView: View {
     var onFavorite: (() -> Void)?
     var onExport: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var tableColumnWidth: CGFloat = 104
     @State private var reasoningOpen = true
 
     var body: some View {
@@ -178,7 +179,7 @@ struct MessageView: View {
                     .font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
                 if message.hasText {
-                    MarkdownReply(text: message.text, contentWidth: contentWidth)
+                    MarkdownReply(text: message.text, contentWidth: contentWidth, tableColumnWidth: tableColumnWidth)
                         .equatable()
                         .contextMenu { libraryActions }
                 }
@@ -283,6 +284,7 @@ private struct CopyButton: View {
 private struct MarkdownReply: View, Equatable {
     let text: String
     let contentWidth: CGFloat
+    let tableColumnWidth: CGFloat
 
     private struct Block {
         var language: String?
@@ -333,7 +335,8 @@ private struct MarkdownReply: View, Equatable {
                     .background(Palette.raised, in: RoundedRectangle(cornerRadius: 12))
                     .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.border.opacity(0.6), lineWidth: 0.5) }
                 } else if block.text.contains(where: { !$0.isWhitespace }) {
-                    FormattedMarkdownBlock(text: block.text, contentWidth: contentWidth)
+                    FormattedMarkdownBlock(text: block.text, contentWidth: contentWidth,
+                                           tableColumnWidth: tableColumnWidth)
                         .equatable()
                 }
             }
@@ -344,20 +347,32 @@ private struct MarkdownReply: View, Equatable {
 private struct FormattedMarkdownBlock: View, Equatable {
     let text: String
     let contentWidth: CGFloat
+    let tableColumnWidth: CGFloat
 
     var body: some View {
         let markdown = Self.normalizedMathDelimiters(in: text)
-        ViewThatFits(in: .horizontal) {
-            measuredMarkdown(markdown)
-            ScrollView(.horizontal) {
-                measuredMarkdown(markdown)
+        let sections = MarkdownTableSections.split(markdown, viewport: contentWidth, columnWidth: tableColumnWidth)
+        VStack(alignment: .leading, spacing: 11) {
+            ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                if let width = section.tableWidth {
+                    ScrollView(.horizontal) {
+                        measuredMarkdown(section.text, width: width)
+                    }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        measuredMarkdown(section.text, width: contentWidth)
+                        ScrollView(.horizontal) {
+                            measuredMarkdown(section.text, width: contentWidth)
+                        }
+                    }
+                }
             }
         }
         .frame(width: contentWidth, alignment: .leading)
     }
 
-    private func measuredMarkdown(_ markdown: String) -> some View {
-        MarkdownWidthLayout(width: contentWidth) {
+    private func measuredMarkdown(_ markdown: String, width: CGFloat) -> some View {
+        MarkdownWidthLayout(width: width) {
             MarkdownView(markdown)
                 .markdownFeatures([.links, .footnotes])
                 .textSelection(.enabled)
@@ -386,6 +401,90 @@ private struct FormattedMarkdownBlock: View, Equatable {
             }
         }
         return result as String
+    }
+}
+
+private enum MarkdownTableSections {
+    struct Section {
+        let text: String
+        var tableWidth: CGFloat? = nil
+    }
+
+    static func split(_ text: String, viewport: CGFloat, columnWidth: CGFloat) -> [Section] {
+        guard text.contains("|"), text.contains("-") else { return [Section(text: text)] }
+        let lines = text.components(separatedBy: "\n")
+        var sections: [Section] = []
+        var start = 0
+        var index = 0
+        var tildeFenceLength = 0
+
+        func appendText(until end: Int) {
+            let body = lines[start..<end].joined(separator: "\n")
+            if body.contains(where: { !$0.isWhitespace }) { sections.append(Section(text: body)) }
+        }
+
+        while index + 1 < lines.count {
+            let line = lines[index].trimmingCharacters(in: .whitespaces)
+            let tildes = line.prefix(while: { $0 == "~" }).count
+            if tildeFenceLength == 0, tildes >= 3 {
+                tildeFenceLength = tildes
+                index += 1
+                continue
+            }
+            if tildeFenceLength > 0 {
+                if tildes >= tildeFenceLength, line.dropFirst(tildes).allSatisfy(\.isWhitespace) {
+                    tildeFenceLength = 0
+                }
+                index += 1
+                continue
+            }
+            let header = cells(in: lines[index])
+            let divider = cells(in: lines[index + 1])
+            let width = CGFloat(header.count) * columnWidth
+            guard width > viewport, !header.isEmpty, header.count == divider.count,
+                  divider.allSatisfy(isDivider) else {
+                index += 1
+                continue
+            }
+            appendText(until: index)
+            var end = index + 2
+            while end < lines.count, !cells(in: lines[end]).isEmpty { end += 1 }
+            sections.append(Section(text: lines[index..<end].joined(separator: "\n"), tableWidth: width))
+            start = end
+            index = end
+        }
+        guard !sections.isEmpty else { return [Section(text: text)] }
+        appendText(until: lines.count)
+        return sections
+    }
+
+    private static func isDivider(_ cell: String) -> Bool {
+        var marks = cell[...]
+        if marks.first == ":" { marks = marks.dropFirst() }
+        if marks.last == ":" { marks = marks.dropLast() }
+        return !marks.isEmpty && marks.allSatisfy { $0 == "-" }
+    }
+
+    private static func cells(in line: String) -> [String] {
+        guard line.contains("|"), !line.hasPrefix("    "), !line.hasPrefix("\t") else { return [] }
+        let row = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = row.first, first != ">", first != "#", first != "`", first != "~" else { return [] }
+        var cells: [String] = []
+        var cell = ""
+        var escaped = false
+        for character in row {
+            if character == "|", !escaped {
+                cells.append(cell.trimmingCharacters(in: .whitespaces))
+                cell = ""
+            } else {
+                cell.append(character)
+            }
+            escaped = character == "\\" && !escaped
+        }
+        guard !cells.isEmpty else { return [] }
+        if first == "|" { cells.removeFirst() }
+        if !cell.isEmpty { cells.append(cell.trimmingCharacters(in: .whitespaces)) }
+        return cells
     }
 }
 
