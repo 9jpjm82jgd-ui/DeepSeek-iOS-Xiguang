@@ -122,6 +122,7 @@ struct MessageView: View {
     var onEdit: (() -> Void)?
     var onFavorite: (() -> Void)?
     var onExport: (() -> Void)?
+    var onContinue: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var tableColumnWidth: CGFloat = 104
     @State private var reasoningOpen = true
@@ -230,6 +231,9 @@ struct MessageView: View {
                             Button(action: onRetry) { Image(systemName: "arrow.clockwise") }
                                 .accessibilityLabel("重新生成")
                         }
+                        if let onContinue {
+                            Button("接着回答", systemImage: "arrow.turn.down.right", action: onContinue)
+                        }
                     }
                     .font(.system(size: 15))
                     .buttonStyle(.plain)
@@ -309,7 +313,21 @@ private struct MarkdownReply: View, Equatable {
         if !lines.isEmpty || language != nil {
             result.append(Block(language: language, text: lines.joined(separator: "\n")))
         }
-        return result
+        return result.flatMap { block -> [Block] in
+            guard block.language == nil, !block.text.contains("|"),
+                  !block.text.contains("[^"), !block.text.contains("$$"),
+                  !block.text.contains("~~~"), !block.text.contains("\\[") else { return [block] }
+            let paragraphs = block.text.components(separatedBy: "\n\n")
+            // Lists and indented continuations need their complete Markdown scope.
+            let hasNestedBlocks = block.text.components(separatedBy: "\n").contains { line in
+                line.hasPrefix(" ") || line.hasPrefix("\t") || line.hasPrefix(">")
+                    || line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ")
+                    || line.first?.isNumber == true || line.contains("]:")
+            }
+            guard !hasNestedBlocks else { return [block] }
+            return paragraphs.filter { $0.contains { !$0.isWhitespace } }
+                .map { Block(language: nil, text: $0) }
+        }
     }
 
     var body: some View {

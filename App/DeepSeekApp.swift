@@ -47,6 +47,11 @@ struct ChatView: View {
     @State private var showFavorites = false
     @State private var favoriteDestination: UUID?
     @State private var markdownExport: MarkdownExport?
+    @State private var backupImport = false
+    @State private var queuedBackup: URL?
+    @State private var queuedBackupImport = false
+    @State private var followOutput = true
+    @State private var userScrolling = false
     @State private var submittedEdit: (target: MessageEdit, text: String)?
     @State private var transcriptRevision = UUID()
     @State private var holding = false
@@ -107,8 +112,26 @@ struct ChatView: View {
                 messageEdit = nil
             }
         }
-        .sheet(isPresented: $settings) {
-            SettingsPage(key: $keyDraft, richLayout: $richLayout, autoplay: $store.autoplay) {
+        .sheet(isPresented: $settings, onDismiss: {
+            if let url = queuedBackup {
+                queuedBackup = nil
+                markdownExport = MarkdownExport(url: url)
+            } else if queuedBackupImport {
+                queuedBackupImport = false
+                backupImport = true
+            }
+        }) {
+            SettingsPage(key: $keyDraft, richLayout: $richLayout, autoplay: $store.autoplay,
+                         backup: {
+                             do {
+                                 let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                                 let url = folder.appendingPathComponent("汐光回信备份.json")
+                                 try store.backupData().write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                                 settings = false
+                                 queuedBackup = url
+                             } catch { store.error = "备份失败。\(error.localizedDescription)" }
+                         }, restore: { queuedBackupImport = true; settings = false }) {
                 if store.saveKey(keyDraft) {
                     settings = false
                 } else {
@@ -124,6 +147,12 @@ struct ChatView: View {
             } message: {
                 Text(keyError ?? "")
             }
+        }
+        .fileImporter(isPresented: $backupImport, allowedContentTypes: [.json]) { result in
+            do {
+                try store.restoreBackup(from: result.get())
+                transcriptRevision = UUID()
+            } catch { store.error = "导入失败。\(error.localizedDescription)" }
         }
         .fileImporter(isPresented: $picker, allowedContentTypes: [.item]) { result in
             switch result {
@@ -316,15 +345,31 @@ struct ChatView: View {
                                         },
                                         onExport: pending ? nil : {
                                             exportMarkdown(title: message.isUser ? "用户消息" : "AI 回复", messages: [message])
-                                        })
+                                        },
+                                        onContinue: completed.last?.id == message.id && !message.isUser
+                                            && message.hasText && message.issue != nil && generation == nil ? {
+                                            requireKey { store.continueReply(effort: activeEffort, search: webSearch) }
+                                        } : nil)
                                 .frame(width: rowWidth, alignment: .leading)
                         }
                         Color.clear.frame(height: 1).id("latest")
+                            .onGeometryChange(for: CGFloat.self) { geometry in
+                                geometry.frame(in: .named("chatViewport")).maxY
+                            } action: { bottom in
+                                if userScrolling { followOutput = bottom <= viewport.size.height + 32 }
+                            }
                     }
                     .padding(.horizontal, horizontalInset)
                     .padding(.vertical, 12)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .coordinateSpace(name: "chatViewport")
+                .simultaneousGesture(DragGesture(minimumDistance: 3).onChanged { value in
+                    userScrolling = true
+                    if value.translation.height > 0 { followOutput = false }
+                }.onEnded { _ in
+                    userScrolling = false
+                })
                 .transaction { transaction in
                     if #available(iOS 18.0, *) {
                         // Let the reader control the offset while streamed text changes the content height.
@@ -337,16 +382,27 @@ struct ChatView: View {
                     }
                 }
                 .onChange(of: pendingReply?.id) { _, id in
-                    if id != nil { scroll.scrollTo("latest", anchor: .bottom) }
+                    if id != nil { followOutput = true; scroll.scrollTo("latest", anchor: .bottom) }
+                }
+                .onChange(of: pendingReply?.text.count) { _, _ in
+                    if followOutput && !userScrolling { scroll.scrollTo("latest", anchor: .bottom) }
+                }
+                .onChange(of: pendingReply?.reasoning.count) { _, _ in
+                    if followOutput && !userScrolling { scroll.scrollTo("latest", anchor: .bottom) }
+                }
+                .onChange(of: generation == nil) { _, finished in
+                    if finished && followOutput && !userScrolling { scroll.scrollTo("latest", anchor: .bottom) }
                 }
                 .onChange(of: requestedMessage, initial: true) { _, id in
                     if let id, completed.contains(where: { $0.id == id }) {
+                        followOutput = false
                         scroll.scrollTo(id, anchor: .top)
                         favoriteDestination = nil
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     Button {
+                        followOutput = true
                         scroll.scrollTo("latest", anchor: .bottom)
                     } label: {
                         Image(systemName: "arrow.down").font(.system(size: 14, weight: .semibold))
@@ -836,6 +892,8 @@ private struct SettingsPage: View {
     @Binding var key: String
     @Binding var richLayout: Bool
     @Binding var autoplay: Bool
+    var backup: () -> Void
+    var restore: () -> Void
     var save: () -> Void
     var close: () -> Void
     @AppStorage("voice") private var voice = "stella"
@@ -871,6 +929,14 @@ private struct SettingsPage: View {
                         Text("Stella").tag("stella")
                         Text("Tide").tag("tide")
                     }
+                }
+                Section {
+                    Button("导出完整备份", systemImage: "square.and.arrow.up", action: backup)
+                    Button("导入备份", systemImage: "square.and.arrow.down", action: restore)
+                } header: {
+                    Text("备份与恢复")
+                } footer: {
+                    Text("备份包含对话、收藏和草稿。导入会合并记录，同一对话以备份为准。附件保存的是远程引用，失效后需要重新上传。")
                 }
             }
             .navigationTitle("设置").navigationBarTitleDisplayMode(.inline)

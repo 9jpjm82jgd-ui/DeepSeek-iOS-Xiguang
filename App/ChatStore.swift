@@ -10,6 +10,12 @@ final class ChatStore: ObservableObject {
         let text: String
         let attachments: [Attachment]
     }
+    private struct Backup: Codable {
+        let format: String
+        let version: Int
+        let chats: [Conversation]
+        let drafts: [String: ComposerDraft]
+    }
 
     struct Favorite: Identifiable {
         let chatID: UUID
@@ -44,6 +50,7 @@ final class ChatStore: ObservableObject {
 
     private let historyURL = URL.applicationSupportDirectory.appendingPathComponent("DeepSeekAPI/chats.json")
     private let draftsURL = URL.applicationSupportDirectory.appendingPathComponent("DeepSeekAPI/drafts.json")
+    private let restoreURL = URL.applicationSupportDirectory.appendingPathComponent("DeepSeekAPI/restore.json")
     private var generations: [UUID: Generation] = [:]
     private var responseTasks: [UUID: Task<Void, Never>] = [:]
     private var generationBackgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -61,6 +68,7 @@ final class ChatStore: ObservableObject {
     private var draftsDirty = false
     private var restoringDraft = false
     private var mayWriteDrafts = true
+    private var lastCheckpoint = Date.distantPast
     private var draftKey: String { selected?.uuidString ?? "new" }
 
     var activeChat: Conversation? { chats.first { $0.id == selected } }
@@ -76,6 +84,15 @@ final class ChatStore: ObservableObject {
     init() {
         key = Keychain.load()
         do {
+            if FileManager.default.fileExists(atPath: restoreURL.path) {
+                let restored = try JSONDecoder().decode(Backup.self, from: Data(contentsOf: restoreURL))
+                guard restored.format == "xiguang-backup", restored.version == 1 else {
+                    throw DeepSeekAPI.Failure(message: "备份恢复记录格式不兼容。")
+                }
+                try JSONEncoder().encode(restored.chats).write(to: historyURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                try JSONEncoder().encode(restored.drafts).write(to: draftsURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                try FileManager.default.removeItem(at: restoreURL)
+            }
             if FileManager.default.fileExists(atPath: historyURL.path) {
                 chats = try JSONDecoder().decode([Conversation].self, from: Data(contentsOf: historyURL))
                 for chatIndex in chats.indices {
@@ -86,6 +103,7 @@ final class ChatStore: ObservableObject {
             }
         } catch {
             mayWriteHistory = false
+            if FileManager.default.fileExists(atPath: restoreURL.path) { mayWriteDrafts = false }
             self.error = "无法读取本机对话记录，本次打开期间将暂停写入历史。"
         }
         do {
@@ -133,6 +151,56 @@ final class ChatStore: ObservableObject {
         let saved = chats[chatIndex].messages[messageIndex].savedAt != nil
         chats[chatIndex].messages[messageIndex].savedAt = saved ? nil : Date()
         persist()
+    }
+
+    func backupData() throws -> Data {
+        let backup = Backup(format: "xiguang-backup", version: 1, chats: historySnapshot(), drafts: drafts)
+        return try JSONEncoder().encode(backup)
+    }
+
+    func restoreBackup(from url: URL) throws {
+        guard generations.isEmpty, !working, !recording, mayWriteHistory, mayWriteDrafts else {
+            throw DeepSeekAPI.Failure(message: "请等待所有会话生成和附件处理结束后再导入备份。")
+        }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 100 * 1024 * 1024 else {
+            throw DeepSeekAPI.Failure(message: "备份文件超过 100 MiB。")
+        }
+        let data = try Data(contentsOf: url)
+        guard data.count <= 100 * 1024 * 1024 else { throw DeepSeekAPI.Failure(message: "备份文件过大。") }
+        let backup = try JSONDecoder().decode(Backup.self, from: data)
+        guard backup.format == "xiguang-backup", backup.version == 1,
+              Set(backup.chats.map(\.id)).count == backup.chats.count,
+              backup.chats.allSatisfy({ Set($0.messages.map(\.id)).count == $0.messages.count }),
+              backup.drafts.allSatisfy({ $0.value.attachments.count <= 10 }) else {
+            throw DeepSeekAPI.Failure(message: "备份格式不兼容或记录有重复。")
+        }
+        let replaced = Set(backup.chats.map(\.id))
+        let combinedChats = backup.chats + chats.filter { !replaced.contains($0.id) }
+        let combinedDrafts = drafts.merging(backup.drafts) { _, restored in restored }
+        let combined = Backup(format: "xiguang-backup", version: 1, chats: combinedChats, drafts: combinedDrafts)
+        let historyData = try JSONEncoder().encode(combinedChats)
+        let draftData = try JSONEncoder().encode(combinedDrafts)
+        let journal = try JSONEncoder().encode(combined)
+        try FileManager.default.createDirectory(at: restoreURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try journal.write(to: restoreURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        draftSaveTask?.cancel()
+        stopSpeech()
+        do {
+            try historyData.write(to: historyURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try draftData.write(to: draftsURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try FileManager.default.removeItem(at: restoreURL)
+        } catch {
+            mayWriteHistory = false
+            mayWriteDrafts = false
+            throw DeepSeekAPI.Failure(message: "恢复尚未完成，请重新打开 App 继续恢复。")
+        }
+        chats = combinedChats
+        drafts = combinedDrafts
+        draftsDirty = false
+        draftID = UUID()
+        restoreDraft()
     }
 
     func rename(_ id: UUID, to value: String) {
@@ -200,6 +268,11 @@ final class ChatStore: ObservableObject {
         var history = Array(chat.messages.prefix(through: messageIndex))
         history[messageIndex].text = edited
         chats[chatIndex].messages = history
+        if let through = chat.summaryThrough,
+           let boundary = chat.messages.firstIndex(where: { $0.id == through }), boundary >= messageIndex {
+            chats[chatIndex].contextSummary = nil
+            chats[chatIndex].summaryThrough = nil
+        }
         generate(chatID, effort: effort, search: search)
         return true
     }
@@ -207,6 +280,14 @@ final class ChatStore: ObservableObject {
     func stop() {
         guard let selected else { return }
         responseTasks[selected]?.cancel()
+    }
+
+    func continueReply(effort: ThinkingEffort?, search: Bool) {
+        guard activeGeneration == nil, !working, !recording, !key.isEmpty,
+              let selected, let index = chats.firstIndex(where: { $0.id == selected }),
+              let last = chats[index].messages.last, !last.isUser, last.hasText, last.issue != nil else { return }
+        chats[index].messages.append(Message(isUser: true, text: "请从上一条回复中断处接着回答，避免重复已给出的内容。"))
+        generate(selected, effort: effort, search: search)
     }
 
     private func setGeneration(_ generation: Generation?, for id: UUID) {
@@ -219,6 +300,8 @@ final class ChatStore: ObservableObject {
         stopSpeech()
         chats[index].updated = Date()
         let history = chats[index].messages.filter { $0.isUser || $0.hasText }
+        let summary = chats[index].contextSummary
+        let through = chats[index].summaryThrough
         let service = DeepSeekAPI(key: key)
         let teamStatus: String? = effort.flatMap { mode in
             mode.isUltra ? "\(mode.label) · 正在按问题分工…" : nil
@@ -233,7 +316,20 @@ final class ChatStore: ObservableObject {
             var latest = initial
             do {
                 try Task.checkCancellation()
-                try await service.stream(history, effort: effort, search: search) { event in
+                if history.reduce(0, { $0 + $1.text.utf8.count }) > 120_000 {
+                    latest.teamStatus = "正在整理较早的对话…"
+                    self.setGeneration(latest, for: id)
+                }
+                let context = try await service.prepareContext(history, summary: summary, through: through)
+                try Task.checkCancellation()
+                guard self.generations[id]?.reply.id == pendingReply.id else { return }
+                if let index = self.chats.firstIndex(where: { $0.id == id }) {
+                    self.chats[index].contextSummary = context.summary
+                    self.chats[index].summaryThrough = context.through
+                }
+                latest.teamStatus = teamStatus
+                self.setGeneration(latest, for: id)
+                try await service.stream(context.messages, effort: effort, search: search) { event in
                     self.stopExpiredBackgroundGenerations()
                     guard !Task.isCancelled, self.generations[id]?.reply.id == pendingReply.id else { return }
                     result.text += event.text
@@ -248,6 +344,10 @@ final class ChatStore: ObservableObject {
                     if event.finish == "length" { result.issue = "已达到输出长度上限。" }
                     latest.reply = result
                     self.setGeneration(latest, for: id)
+                    if Date().timeIntervalSince(self.lastCheckpoint) >= 3 {
+                        self.lastCheckpoint = Date()
+                        self.persist()
+                    }
                 }
                 try Task.checkCancellation()
                 if !result.hasText, result.issue == nil {
@@ -543,16 +643,20 @@ final class ChatStore: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: historyURL.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            let snapshot = chats.map { chat in
-                guard chat.messages.last?.isUser == true, var partial = generations[chat.id]?.reply,
-                      !partial.text.isEmpty || !partial.reasoning.isEmpty else { return chat }
-                var savedChat = chat
-                partial.issue = "上次生成已中断。"
-                savedChat.messages.append(partial)
-                return savedChat
-            }
+            let snapshot = historySnapshot()
             try JSONEncoder().encode(snapshot).write(to: historyURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch { self.error = "无法保存本机对话。\(error.localizedDescription)" }
+    }
+
+    private func historySnapshot() -> [Conversation] {
+        chats.map { chat in
+            guard chat.messages.last?.isUser == true, var partial = generations[chat.id]?.reply,
+                  !partial.text.isEmpty || !partial.reasoning.isEmpty else { return chat }
+            var savedChat = chat
+            partial.issue = "上次生成已中断。"
+            savedChat.messages.append(partial)
+            return savedChat
+        }
     }
 }
 
