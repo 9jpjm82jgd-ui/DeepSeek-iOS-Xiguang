@@ -3,14 +3,14 @@ name: Build unsigned iOS IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, verify/chat-reliability]
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 25
@@ -20,6 +20,10 @@ jobs:
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+      - name: Check history compatibility and Markdown blocks
+        run: |
+          python3 scripts/verify-reliability.py
+          swift /tmp/xiguang-reliability.swift
       - name: Build and check unsigned device IPA
         run: bash scripts/build-unsigned-ipa.sh
       - name: Upload unsigned IPA
