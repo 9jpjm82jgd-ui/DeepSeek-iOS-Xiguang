@@ -47,6 +47,7 @@ struct Message: Codable, Identifiable, Sendable {
     var toolHistory: Data?
     var issue: String?
     var teamNotice: String?
+    var savedAt: Date?
 
     var hasText: Bool { text.contains { !$0.isWhitespace } }
 }

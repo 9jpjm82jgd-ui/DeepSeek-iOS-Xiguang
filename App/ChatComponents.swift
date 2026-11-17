@@ -120,6 +120,8 @@ struct MessageView: View {
     var onRead: (() -> Void)?
     var onRetry: (() -> Void)?
     var onEdit: (() -> Void)?
+    var onFavorite: (() -> Void)?
+    var onExport: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var reasoningOpen = true
 
@@ -143,6 +145,7 @@ struct MessageView: View {
                             if let onEdit {
                                 Button("编辑", systemImage: "pencil", action: onEdit)
                             }
+                            libraryActions
                         }
                 }
             }
@@ -177,6 +180,7 @@ struct MessageView: View {
                 if message.hasText {
                     MarkdownReply(text: message.text, contentWidth: contentWidth)
                         .equatable()
+                        .contextMenu { libraryActions }
                 }
                 if !message.sources.isEmpty {
                     DisclosureGroup("来源 · \(message.sources.count)") {
@@ -214,6 +218,12 @@ struct MessageView: View {
                             }
                             ShareLink(item: message.text) { Image(systemName: "square.and.arrow.up") }
                                 .accessibilityLabel("分享回复")
+                            Menu {
+                                libraryActions
+                            } label: {
+                                Image(systemName: message.savedAt == nil ? "ellipsis.circle" : "bookmark.fill")
+                            }
+                            .accessibilityLabel("回复操作")
                         }
                         if let onRetry {
                             Button(action: onRetry) { Image(systemName: "arrow.clockwise") }
@@ -226,6 +236,16 @@ struct MessageView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private var libraryActions: some View {
+        if let onFavorite {
+            Button(message.savedAt == nil ? "收藏" : "取消收藏",
+                   systemImage: message.savedAt == nil ? "bookmark" : "bookmark.slash", action: onFavorite)
+        }
+        if let onExport {
+            Button("导出 Markdown", systemImage: "doc.text", action: onExport)
         }
     }
 }

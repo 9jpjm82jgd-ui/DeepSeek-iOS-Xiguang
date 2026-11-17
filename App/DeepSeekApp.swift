@@ -13,6 +13,11 @@ struct DeepSeekApp: App {
 
 @MainActor
 struct ChatView: View {
+    private struct MarkdownExport: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
+
     private struct MessageEdit: Identifiable {
         let id: UUID
         let chatID: UUID
@@ -39,6 +44,9 @@ struct ChatView: View {
     @State private var nameDraft = ""
     @State private var deleteTarget: Conversation?
     @State private var messageEdit: MessageEdit?
+    @State private var showFavorites = false
+    @State private var favoriteDestination: UUID?
+    @State private var markdownExport: MarkdownExport?
     @State private var submittedEdit: (target: MessageEdit, text: String)?
     @State private var transcriptRevision = UUID()
     @State private var holding = false
@@ -81,6 +89,17 @@ struct ChatView: View {
         }
         .background(Palette.page.ignoresSafeArea())
         .tint(Palette.blue)
+        .sheet(isPresented: $showFavorites) {
+            FavoritesPage(store: store) { favorite in
+                store.open(favorite.chatID)
+                favoriteDestination = favorite.message.id
+                showFavorites = false
+            }
+        }
+        .sheet(item: $markdownExport) { item in
+            MarkdownShareSheet(url: item.url)
+                .onDisappear { try? FileManager.default.removeItem(at: item.url.deletingLastPathComponent()) }
+        }
         .sheet(item: $messageEdit, onDismiss: resendSubmittedEdit) { edit in
             EditMessageSheet(originalText: edit.originalText,
                              onCancel: { messageEdit = nil }) { text in
@@ -259,6 +278,7 @@ struct ChatView: View {
     private var transcript: some View {
         let completed = store.messages
         let generation = store.activeGeneration
+        let requestedMessage = favoriteDestination
         // Keep the row identity and its disclosure state as a streaming reply becomes a saved message.
         let pendingReply = generation?.reply.id != completed.last?.id ? generation?.reply : nil
         let messages = completed + (pendingReply.map { [$0] } ?? [])
@@ -288,7 +308,15 @@ struct ChatView: View {
                                                 inputFocused = false
                                                 messageEdit = MessageEdit(id: message.id, chatID: chatID, originalText: message.text)
                                             }
-                                        } : nil)
+                                        } : nil,
+                                        onFavorite: pending ? nil : {
+                                            if let chatID = store.selected {
+                                                store.toggleFavorite(message.id, in: chatID)
+                                            }
+                                        },
+                                        onExport: pending ? nil : {
+                                            exportMarkdown(title: message.isUser ? "用户消息" : "AI 回复", messages: [message])
+                                        })
                                 .frame(width: rowWidth, alignment: .leading)
                         }
                         Color.clear.frame(height: 1).id("latest")
@@ -304,12 +332,18 @@ struct ChatView: View {
                     }
                 }
                 .onAppear {
-                    if pendingReply != nil || completed.count > 2 {
+                    if requestedMessage == nil && (pendingReply != nil || completed.count > 2) {
                         scroll.scrollTo("latest", anchor: .bottom)
                     }
                 }
                 .onChange(of: pendingReply?.id) { _, id in
                     if id != nil { scroll.scrollTo("latest", anchor: .bottom) }
+                }
+                .onChange(of: requestedMessage, initial: true) { _, id in
+                    if let id, completed.contains(where: { $0.id == id }) {
+                        scroll.scrollTo(id, anchor: .top)
+                        favoriteDestination = nil
+                    }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     Button {
@@ -521,6 +555,18 @@ struct ChatView: View {
             .padding(.horizontal, 15).frame(height: 48).background(Glass(radius: 24))
             .padding(.leading, 17).padding(.trailing, 25).padding(.top, 9)
 
+            Button {
+                showDrawer(false)
+                showFavorites = true
+            } label: {
+                Label("消息收藏", systemImage: "bookmark")
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 10).padding(.trailing, 24).padding(.top, 8)
+
             if chats.isEmpty {
                 Spacer()
                 VStack(spacing: 12) {
@@ -563,6 +609,9 @@ struct ChatView: View {
                             .buttonStyle(.plain)
                             .contextMenu {
                                 Button("重命名", systemImage: "pencil") { nameDraft = chat.title; renameTarget = chat }
+                                Button("导出 Markdown", systemImage: "doc.text") {
+                                    exportMarkdown(title: chat.title, messages: chat.messages)
+                                }
                                 Button("删除", systemImage: "trash", role: .destructive) { deleteTarget = chat }
                             }
                         }
@@ -606,6 +655,38 @@ struct ChatView: View {
         showDrawer(false)
     }
 
+    private func exportMarkdown(title: String, messages: [Message]) {
+        let exchange = messages.map { message in
+            var sections = [message.isUser ? "## 用户" : "## AI"]
+            if message.hasText { sections.append(message.text) }
+            if !message.attachments.isEmpty {
+                sections.append("附件\n" + message.attachments.map { "- \($0.name)" }.joined(separator: "\n"))
+            }
+            if !message.sources.isEmpty {
+                sections.append("来源\n" + message.sources.map { "- \($0.title) — \($0.url.absoluteString)" }
+                    .joined(separator: "\n"))
+            }
+            if let issue = message.issue { sections.append("> \(issue)") }
+            return sections.joined(separator: "\n\n")
+        }
+        let heading = title.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
+        let safeTitle = heading.components(separatedBy: forbidden).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        let filename = safeTitle.isEmpty ? "汐光回信" : String(safeTitle.prefix(45))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = folder.appendingPathComponent(filename).appendingPathExtension("md")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let content = (["# \(heading)"] + exchange).joined(separator: "\n\n---\n\n") + "\n"
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            markdownExport = MarkdownExport(url: url)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            store.error = "无法导出 Markdown。\(error.localizedDescription)"
+        }
+    }
+
     private func showSettings() {
         keyDraft = store.key
         settings = true
@@ -646,6 +727,62 @@ struct ChatView: View {
             store.error = "照片转换失败。"
         }
     }
+}
+
+private struct FavoritesPage: View {
+    @ObservedObject var store: ChatStore
+    let onOpen: (ChatStore.Favorite) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    var body: some View {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let results = store.favorites.filter { item in
+            search.isEmpty || item.title.localizedCaseInsensitiveContains(search)
+                || item.message.text.localizedCaseInsensitiveContains(search)
+                || item.message.attachments.contains { $0.name.localizedCaseInsensitiveContains(search) }
+        }
+        NavigationStack {
+            List(results) { item in
+                Button { onOpen(item) } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(item.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(verbatim: item.message.hasText ? item.message.text : item.message.attachments.map(\.name).joined(separator: "、"))
+                            .lineLimit(3)
+                    }
+                }
+                .buttonStyle(.plain)
+                .swipeActions {
+                    Button("取消收藏", systemImage: "bookmark.slash", role: .destructive) {
+                        store.toggleFavorite(item.id, in: item.chatID)
+                    }
+                }
+            }
+            .overlay {
+                if results.isEmpty {
+                    ContentUnavailableView(search.isEmpty ? "暂无收藏" : "没有匹配的收藏",
+                                           systemImage: search.isEmpty ? "bookmark" : "magnifyingglass")
+                }
+            }
+            .searchable(text: $query, prompt: "搜索收藏")
+            .navigationTitle("消息收藏")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct MarkdownShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 private struct EditMessageSheet: View {

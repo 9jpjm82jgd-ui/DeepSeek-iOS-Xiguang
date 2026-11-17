@@ -6,6 +6,19 @@ import UIKit
 
 @MainActor
 final class ChatStore: ObservableObject {
+    private struct ComposerDraft: Codable {
+        let text: String
+        let attachments: [Attachment]
+    }
+
+    struct Favorite: Identifiable {
+        let chatID: UUID
+        let title: String
+        let message: Message
+        let savedAt: Date
+        var id: UUID { message.id }
+    }
+
     struct Generation {
         var reply: Message
         var searching = false
@@ -20,8 +33,8 @@ final class ChatStore: ObservableObject {
     @Published private(set) var readingMessageID: UUID?
     @Published var error: String?
     @Published var key = ""
-    @Published var draft = ""
-    @Published var attachments: [Attachment] = []
+    @Published var draft = "" { didSet { if draft != oldValue { updateDraft() } } }
+    @Published var attachments: [Attachment] = [] { didSet { updateDraft() } }
     @Published var autoplay = UserDefaults.standard.bool(forKey: "autoplay") {
         didSet {
             UserDefaults.standard.set(autoplay, forKey: "autoplay")
@@ -30,6 +43,7 @@ final class ChatStore: ObservableObject {
     }
 
     private let historyURL = URL.applicationSupportDirectory.appendingPathComponent("DeepSeekAPI/chats.json")
+    private let draftsURL = URL.applicationSupportDirectory.appendingPathComponent("DeepSeekAPI/drafts.json")
     private var generations: [UUID: Generation] = [:]
     private var responseTasks: [UUID: Task<Void, Never>] = [:]
     private var generationBackgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -42,9 +56,22 @@ final class ChatStore: ObservableObject {
     private var speechID: UUID?
     private var mayWriteHistory = true
     private var draftID = UUID()
+    private var drafts: [String: ComposerDraft] = [:]
+    private var draftSaveTask: Task<Void, Never>?
+    private var draftsDirty = false
+    private var restoringDraft = false
+    private var mayWriteDrafts = true
+    private var draftKey: String { selected?.uuidString ?? "new" }
 
     var activeChat: Conversation? { chats.first { $0.id == selected } }
     var messages: [Message] { activeChat?.messages ?? [] }
+    var favorites: [Favorite] {
+        chats.flatMap { chat in
+            chat.messages.compactMap { message in
+                message.savedAt.map { Favorite(chatID: chat.id, title: chat.title, message: message, savedAt: $0) }
+            }
+        }.sorted { $0.savedAt > $1.savedAt }
+    }
 
     init() {
         key = Keychain.load()
@@ -60,6 +87,15 @@ final class ChatStore: ObservableObject {
         } catch {
             mayWriteHistory = false
             self.error = "无法读取本机对话记录，本次打开期间将暂停写入历史。"
+        }
+        do {
+            if FileManager.default.fileExists(atPath: draftsURL.path) {
+                drafts = try JSONDecoder().decode([String: ComposerDraft].self, from: Data(contentsOf: draftsURL))
+                restoreDraft()
+            }
+        } catch {
+            mayWriteDrafts = false
+            if self.error == nil { self.error = "无法读取本机草稿。" }
         }
     }
 
@@ -79,19 +115,24 @@ final class ChatStore: ObservableObject {
 
     func open(_ id: UUID?) {
         guard selected != id else { return }
+        persistDrafts()
         selected = id
         activeGeneration = id.flatMap { generations[$0] }
         draftID = UUID()
-        draft = ""
-        attachments = []
+        restoreDraft()
         stopSpeech()
     }
 
     func newChat() {
         open(nil)
-        draftID = UUID()
-        draft = ""
-        attachments = []
+    }
+
+    func toggleFavorite(_ messageID: UUID, in chatID: UUID) {
+        guard let chatIndex = chats.firstIndex(where: { $0.id == chatID }),
+              let messageIndex = chats[chatIndex].messages.firstIndex(where: { $0.id == messageID }) else { return }
+        let saved = chats[chatIndex].messages[messageIndex].savedAt != nil
+        chats[chatIndex].messages[messageIndex].savedAt = saved ? nil : Date()
+        persist()
     }
 
     func rename(_ id: UUID, to value: String) {
@@ -105,7 +146,9 @@ final class ChatStore: ObservableObject {
         responseTasks.removeValue(forKey: id)?.cancel()
         setGeneration(nil, for: id)
         chats.removeAll { $0.id == id }
+        if drafts.removeValue(forKey: id.uuidString) != nil { draftsDirty = true }
         if selected == id { newChat() }
+        persistDrafts()
         persist()
         if generations.isEmpty {
             clearBackgroundDeadline()
@@ -118,6 +161,8 @@ final class ChatStore: ObservableObject {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return }
         let userMessage = Message(isUser: true, text: text, attachments: attachments)
+        drafts.removeValue(forKey: draftKey)
+        draftsDirty = true
         let id: UUID
         if let selected, let index = chats.firstIndex(where: { $0.id == selected }) {
             chats[index].messages.append(userMessage)
@@ -130,9 +175,9 @@ final class ChatStore: ObservableObject {
             id = chat.id
             selected = id
         }
-        draft = ""
-        attachments = []
+        restoreDraft()
         generate(id, effort: effort, search: search)
+        persistDrafts()
     }
 
     func retry(effort: ThinkingEffort?, search: Bool) {
@@ -228,6 +273,7 @@ final class ChatStore: ObservableObject {
     }
 
     func checkpointBeforeSuspension() {
+        persistDrafts()
         guard !generations.isEmpty, backgroundDeadline == nil else { return }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(3600))
@@ -457,6 +503,39 @@ final class ChatStore: ObservableObject {
         append(UInt32(pcm.count))
         header.append(pcm)
         return header
+    }
+
+    private func restoreDraft() {
+        restoringDraft = true
+        draft = drafts[draftKey]?.text ?? ""
+        attachments = drafts[draftKey]?.attachments ?? []
+        restoringDraft = false
+    }
+
+    private func updateDraft() {
+        guard !restoringDraft else { return }
+        drafts[draftKey] = draft.isEmpty && attachments.isEmpty
+            ? nil : ComposerDraft(text: draft, attachments: attachments)
+        draftsDirty = true
+        draftSaveTask?.cancel()
+        draftSaveTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(350))
+            } catch { return }
+            self?.persistDrafts()
+        }
+    }
+
+    private func persistDrafts() {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        guard mayWriteDrafts, draftsDirty else { return }
+        do {
+            try FileManager.default.createDirectory(at: draftsURL.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try JSONEncoder().encode(drafts).write(to: draftsURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            draftsDirty = false
+        } catch { self.error = "无法保存本机草稿。\(error.localizedDescription)" }
     }
 
     private func persist() {
