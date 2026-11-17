@@ -100,6 +100,16 @@ def execute(root, arguments):
     operation = arguments.get("operation")
     if operation == "run":
         return run_command(root, arguments)
+    if not command_lock.acquire(blocking=False):
+        raise ValueError("电脑操作正在运行，请等待完成后重试。")
+    try:
+        return file_operation(root, arguments)
+    finally:
+        command_lock.release()
+
+
+def file_operation(root, arguments):
+    operation = arguments.get("operation")
     path = project_path(root, arguments.get("path", "."))
     if operation == "list_files":
         if not path.is_dir():

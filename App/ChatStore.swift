@@ -77,6 +77,7 @@ final class ChatStore: ObservableObject {
     private var restoringDraft = false
     private var mayWriteDrafts = true
     private var lastCheckpoint = Date.distantPast
+    private var computerTaskOwner: UUID?
     private var draftKey: String { selected?.uuidString ?? (mode == .chat ? "new" : "new-work") }
 
     var activeChat: Conversation? { chats.first { $0.id == selected } }
@@ -244,6 +245,7 @@ final class ChatStore: ObservableObject {
 
     func send(effort: ThinkingEffort?, search: Bool) {
         guard activeGeneration == nil, !working, !recording, !key.isEmpty else { return }
+        guard computerAvailable() else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return }
         let userMessage = Message(isUser: true, text: text, attachments: attachments)
@@ -271,12 +273,14 @@ final class ChatStore: ObservableObject {
         guard activeGeneration == nil, !working, !recording, !key.isEmpty,
               let selected, let index = chats.firstIndex(where: { $0.id == selected }),
               let last = chats[index].messages.last, !last.isUser else { return }
+        guard computerAvailable() else { return }
         chats[index].messages.removeLast()
         generate(selected, effort: effort, search: search)
     }
 
     func resendEdited(_ messageID: UUID, in chatID: UUID, text: String,
                       effort: ThinkingEffort?, search: Bool) -> Bool {
+        guard computerAvailable() else { return false }
         let edited = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard selected == chatID, activeGeneration == nil, !working, !recording, !key.isEmpty,
               !edited.isEmpty, let chatIndex = chats.firstIndex(where: { $0.id == chatID }) else { return false }
@@ -305,8 +309,15 @@ final class ChatStore: ObservableObject {
         guard activeGeneration == nil, !working, !recording, !key.isEmpty,
               let selected, let index = chats.firstIndex(where: { $0.id == selected }),
               let last = chats[index].messages.last, !last.isUser, last.hasText, last.issue != nil else { return }
+        guard computerAvailable() else { return }
         chats[index].messages.append(Message(isUser: true, text: "请从上一条回复中断处接着回答，避免重复已给出的内容。"))
         generate(selected, effort: effort, search: search)
+    }
+
+    private func computerAvailable() -> Bool {
+        guard mode == .work, computerEnabled, computerTaskOwner != nil else { return true }
+        error = "电脑插件正在处理另一条工作任务，请等待完成或停止后再试。"
+        return false
     }
 
     private func setGeneration(_ generation: Generation?, for id: UUID) {
@@ -330,11 +341,15 @@ final class ChatStore: ObservableObject {
             mode.isUltra ? "\(mode.label) · 正在按问题分工…" : nil
         }
         let pendingReply = Message(isUser: false, text: "")
+        if computer != nil { computerTaskOwner = pendingReply.id }
         let initial = Generation(reply: pendingReply, teamStatus: teamStatus)
         setGeneration(initial, for: id)
         beginGenerationBackgroundTask()
         persist()
         responseTasks[id] = Task {
+            defer {
+                if self.computerTaskOwner == pendingReply.id { self.computerTaskOwner = nil }
+            }
             var result = pendingReply
             var latest = initial
             do {
