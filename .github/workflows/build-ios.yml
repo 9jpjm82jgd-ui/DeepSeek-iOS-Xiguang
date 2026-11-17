@@ -3,7 +3,7 @@ name: Build unsigned iOS IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, verify/wide-markdown-tables]
 
 permissions:
   contents: read
@@ -20,6 +20,32 @@ jobs:
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+      - name: Check Markdown table sections
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path("App/ChatComponents.swift").read_text()
+          splitter = source.split("private enum MarkdownTableSections", 1)[1].split("// Measure Markdown", 1)[0]
+          tests = r'''
+          let header = "| 模型 | 综合 | 编程 | 数理 | 幻觉 | 上下文 | 多模态 | 性价比 | 开源 | 总分 |"
+          let divider = "| --- | ---: | --- | --- | --- | --- | --- | --- | --- | ---: |"
+          let row = "| Kimi K3.1 Pro | 88 | 90 | 82 | 92 | 85 | 75 | 55 | 95 | 86.3 |"
+          let table = [header, divider, row].joined(separator: "\n")
+          let split = MarkdownTableSections.split("## 评分总表\n\n" + table + "\n\n接下来的正文", viewport: 360, columnWidth: 104)
+          precondition(split.count == 3)
+          precondition(split[0].tableWidth == nil && split[2].tableWidth == nil)
+          precondition(split[1].tableWidth == 1040 && split[1].text == table)
+          let narrow = "| A | B |\n| --- | --- |\n| 88 | 90 |"
+          precondition(MarkdownTableSections.split(narrow, viewport: 360, columnWidth: 104).first?.tableWidth == nil)
+          let escaped = "| A \\| B | C |\n| :--- | ---: |\n| 88 | 90 |"
+          precondition(MarkdownTableSections.split(escaped, viewport: 150, columnWidth: 104).first?.tableWidth == 208)
+          let code = "~~~markdown\n" + table + "\n~~~"
+          precondition(MarkdownTableSections.split(code, viewport: 360, columnWidth: 104).first?.tableWidth == nil)
+          print("Markdown table fixtures passed")
+          '''
+          Path("/tmp/xiguang-table-sections.swift").write_text("import Foundation\nprivate enum MarkdownTableSections" + splitter + tests)
+          PY
+          swift /tmp/xiguang-table-sections.swift
       - name: Build and check unsigned device IPA
         run: bash scripts/build-unsigned-ipa.sh
       - name: Upload unsigned IPA
