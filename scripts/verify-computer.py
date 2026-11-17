@@ -8,7 +8,7 @@ import threading
 import urllib.error
 import urllib.request
 
-source=Path(__file__).parent/"电脑插件"/"电脑服务.py"
+source=Path(__file__).resolve().parents[1]/"电脑插件"/"电脑服务.py"
 spec=importlib.util.spec_from_file_location("computer_service",source)
 module=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
