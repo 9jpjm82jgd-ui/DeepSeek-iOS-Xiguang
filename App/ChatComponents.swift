@@ -175,15 +175,8 @@ struct MessageView: View {
                     .font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
                 if message.hasText {
-                    if pending {
-                        Text(verbatim: message.text.trimmingCharacters(in: .whitespacesAndNewlines))
-                            .font(.system(size: 16))
-                            .lineSpacing(4)
-                            .textSelection(.enabled)
-                    } else {
-                        MarkdownReply(text: message.text, contentWidth: contentWidth)
-                            .equatable()
-                    }
+                    MarkdownReply(text: message.text, contentWidth: contentWidth)
+                        .equatable()
                 }
                 if !message.sources.isEmpty {
                     DisclosureGroup("来源 · \(message.sources.count)") {
@@ -333,18 +326,19 @@ private struct FormattedMarkdownBlock: View, Equatable {
     let contentWidth: CGFloat
 
     var body: some View {
+        let markdown = Self.normalizedMathDelimiters(in: text)
         ViewThatFits(in: .horizontal) {
-            measuredMarkdown
+            measuredMarkdown(markdown)
             ScrollView(.horizontal) {
-                measuredMarkdown
+                measuredMarkdown(markdown)
             }
         }
         .frame(width: contentWidth, alignment: .leading)
     }
 
-    private var measuredMarkdown: some View {
+    private func measuredMarkdown(_ markdown: String) -> some View {
         MarkdownWidthLayout(width: contentWidth) {
-            MarkdownView(Self.normalizedMathDelimiters(in: text))
+            MarkdownView(markdown)
                 .markdownFeatures([.links, .footnotes])
                 .textSelection(.enabled)
         }
