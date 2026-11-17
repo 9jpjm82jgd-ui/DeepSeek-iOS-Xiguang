@@ -22,6 +22,13 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>连接你配置的电脑服务，读取项目文件并运行测试。</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>拍摄照片并将其添加到 DeepSeek 对话。</string>
 	<key>NSMicrophoneUsageDescription</key>
@@ -39,3 +46,4 @@
 	</array>
 </dict>
 </plist>
+

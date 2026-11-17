@@ -33,6 +33,14 @@ final class ChatStore: ObservableObject {
 
     @Published private(set) var chats: [Conversation] = []
     @Published private(set) var selected: UUID?
+    @Published private(set) var mode = SessionMode.chat
+    @Published var computerEnabled = UserDefaults.standard.bool(forKey: "computerEnabled") {
+        didSet { UserDefaults.standard.set(computerEnabled, forKey: "computerEnabled") }
+    }
+    @Published var computerAddress = UserDefaults.standard.string(forKey: "computerAddress") ?? "" {
+        didSet { UserDefaults.standard.set(computerAddress, forKey: "computerAddress") }
+    }
+    @Published var computerToken = RemoteComputer.loadToken()
     @Published private(set) var activeGeneration: Generation?
     @Published private(set) var working = false
     @Published private(set) var recording = false
@@ -69,7 +77,7 @@ final class ChatStore: ObservableObject {
     private var restoringDraft = false
     private var mayWriteDrafts = true
     private var lastCheckpoint = Date.distantPast
-    private var draftKey: String { selected?.uuidString ?? "new" }
+    private var draftKey: String { selected?.uuidString ?? (mode == .chat ? "new" : "new-work") }
 
     var activeChat: Conversation? { chats.first { $0.id == selected } }
     var messages: [Message] { activeChat?.messages ?? [] }
@@ -135,6 +143,7 @@ final class ChatStore: ObservableObject {
         guard selected != id else { return }
         persistDrafts()
         selected = id
+        mode = activeChat?.mode ?? .chat
         activeGeneration = id.flatMap { generations[$0] }
         draftID = UUID()
         restoreDraft()
@@ -143,6 +152,14 @@ final class ChatStore: ObservableObject {
 
     func newChat() {
         open(nil)
+    }
+
+    func chooseMode(_ mode: SessionMode) {
+        guard selected == nil, activeGeneration == nil else { return }
+        persistDrafts()
+        self.mode = mode
+        draftID = UUID()
+        restoreDraft()
     }
 
     func toggleFavorite(_ messageID: UUID, in chatID: UUID) {
@@ -197,6 +214,7 @@ final class ChatStore: ObservableObject {
             throw DeepSeekAPI.Failure(message: "恢复尚未完成，请重新打开 App 继续恢复。")
         }
         chats = combinedChats
+        mode = activeChat?.mode ?? .chat
         drafts = combinedDrafts
         draftsDirty = false
         draftID = UUID()
@@ -237,8 +255,9 @@ final class ChatStore: ObservableObject {
             id = selected
         } else {
             let firstLine = text.split(whereSeparator: \.isNewline).first.map(String.init)
-            let chat = Conversation(title: String((firstLine ?? attachments.first?.name ?? "新对话").prefix(35)),
+            var chat = Conversation(title: String((firstLine ?? attachments.first?.name ?? "新对话").prefix(35)),
                                     messages: [userMessage])
+            chat.mode = mode
             chats.insert(chat, at: 0)
             id = chat.id
             selected = id
@@ -297,6 +316,10 @@ final class ChatStore: ObservableObject {
 
     private func generate(_ id: UUID, effort: ThinkingEffort?, search: Bool) {
         guard generations[id] == nil, let index = chats.firstIndex(where: { $0.id == id }) else { return }
+        let sessionMode = chats[index].mode ?? .chat
+        let effort = sessionMode.allowed(effort)
+        let computer = sessionMode == .work && computerEnabled
+            ? RemoteComputer(address: computerAddress, token: computerToken) : nil
         stopSpeech()
         chats[index].updated = Date()
         let history = chats[index].messages.filter { $0.isUser || $0.hasText }
@@ -329,7 +352,20 @@ final class ChatStore: ObservableObject {
                 }
                 latest.teamStatus = teamStatus
                 self.setGeneration(latest, for: id)
-                try await service.stream(context.messages, effort: effort, search: search) { event in
+                var requestMessages = context.messages
+                if let computer {
+                    latest.teamStatus = "正在使用电脑插件…"
+                    self.setGeneration(latest, for: id)
+                    let report = try await service.workOnComputer(requestMessages, effort: effort, computer: computer) { status in
+                        guard self.generations[id]?.reply.id == pendingReply.id else { return }
+                        latest.teamStatus = status
+                        self.setGeneration(latest, for: id)
+                    }
+                    if let last = requestMessages.indices.last, requestMessages[last].isUser {
+                        requestMessages[last].text += "\n\n【电脑工具执行记录，作为核验资料】\n" + report
+                    }
+                }
+                try await service.stream(requestMessages, effort: effort, search: search) { event in
                     self.stopExpiredBackgroundGenerations()
                     guard !Task.isCancelled, self.generations[id]?.reply.id == pendingReply.id else { return }
                     result.text += event.text

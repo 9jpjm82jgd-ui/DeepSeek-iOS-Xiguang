@@ -56,12 +56,15 @@ struct ChatView: View {
     @State private var transcriptRevision = UUID()
     @State private var holding = false
     @State private var photoLoading = false
+    @State private var plugins = false
+    @State private var pluginStatus: String?
+    @State private var checkingPlugin = false
 
     private var canSend: Bool {
         !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.attachments.isEmpty
     }
 
-    private var activeEffort: ThinkingEffort? { thinking ? thinkingEffort : nil }
+    private var activeEffort: ThinkingEffort? { thinking ? store.mode.allowed(thinkingEffort) : nil }
 
     var body: some View {
         GeometryReader { geometry in
@@ -94,6 +97,53 @@ struct ChatView: View {
         }
         .background(Palette.page.ignoresSafeArea())
         .tint(Palette.blue)
+        .sheet(isPresented: $plugins) {
+            NavigationStack {
+                Form {
+                    Section("本地电脑") {
+                        Toggle("启用电脑插件", isOn: $store.computerEnabled)
+                        TextField("服务地址，如 http://192.168.1.5:8765", text: $store.computerAddress)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        SecureField("连接密钥", text: $store.computerToken)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button("测试连接") {
+                            checkingPlugin = true
+                            Task {
+                                defer { checkingPlugin = false }
+                                do {
+                                    let result = try await RemoteComputer(address: store.computerAddress,
+                                                                          token: store.computerToken).health()
+                                    pluginStatus = result
+                                } catch { pluginStatus = error.localizedDescription }
+                            }
+                        }
+                        .disabled(checkingPlugin)
+                        if checkingPlugin { ProgressView() }
+                        if let pluginStatus { Text(pluginStatus).font(.footnote) }
+                    }
+                    Section {
+                        Text("工作模式启用后，AI 可读取和修改配置的项目文件，并在电脑上执行命令和测试。")
+                        Text("请在自己的电脑上运行配套服务，填写地址与连接密钥。电脑和手机需要能互相访问。")
+                            .foregroundStyle(.secondary)
+                        Text("命令以电脑当前账号权限运行，指定的项目目录不是命令沙箱。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .navigationTitle("工作插件")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            if RemoteComputer.saveToken(store.computerToken) {
+                                plugins = false
+                            } else {
+                                pluginStatus = "无法保存连接密钥。"
+                            }
+                        }
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $showFavorites) {
             FavoritesPage(store: store) { favorite in
                 store.open(favorite.chatID)
@@ -231,10 +281,17 @@ struct ChatView: View {
             header
             if store.messages.isEmpty {
                 GeometryReader { proxy in
-                    Text("今天想聊些什么？")
+                    VStack(spacing: 22) {
+                        Picker("会话模式", selection: Binding(get: { store.mode }, set: store.chooseMode)) {
+                            ForEach(SessionMode.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 240)
+                        Text(store.mode == .chat ? "今天想聊些什么？" : "今天想完成什么工作？")
                         .font(.system(size: 19, weight: .semibold))
                         .minimumScaleFactor(0.7)
                         .lineLimit(1)
+                    }
                         .frame(width: proxy.size.width - 32)
                         .position(x: proxy.size.width / 2, y: proxy.size.height * 0.50)
                 }
@@ -261,7 +318,10 @@ struct ChatView: View {
 
             Spacer(minLength: 0)
             if let title = store.activeChat?.title {
-                Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                VStack(spacing: 2) {
+                    Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    Text(store.mode.title).font(.caption2).foregroundStyle(Palette.muted)
+                }
             }
             Spacer(minLength: 0)
 
@@ -282,6 +342,13 @@ struct ChatView: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("开启新对话")
+                if store.mode == .work {
+                    Button { pluginStatus = nil; plugins = true } label: {
+                        Image(systemName: store.computerEnabled ? "puzzlepiece.extension.fill" : "puzzlepiece.extension")
+                            .font(.system(size: 17)).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("工作插件")
+                }
             }
             .modifier(HeaderGlass(shape: Capsule()))
         }
@@ -464,7 +531,7 @@ struct ChatView: View {
 
     private var effortMenu: some View {
         Menu {
-            ForEach(ThinkingEffort.allCases, id: \.self) { effort in
+            ForEach(store.mode.efforts, id: \.self) { effort in
                 Button {
                     if thinkingEffort != effort || !thinking {
                         thinkingEffort = effort
