@@ -31,7 +31,7 @@ jobs:
           let divider = "| --- | ---: | --- | --- | --- | --- | --- | --- | --- | ---: |"
           let row = "| Kimi K3.1 Pro | 88 | 90 | 82 | 92 | 85 | 75 | 55 | 95 | 86.3 |"
           let table = [header, divider, row].joined(separator: "\n")
-          let split = MarkdownTableSections.split("## 评分总表\n\n" + table + "\n\n接下来的正文", viewport: 360, columnWidth: 104)
+          private let split = MarkdownTableSections.split("## 评分总表\n\n" + table + "\n\n接下来的正文", viewport: 360, columnWidth: 104)
           precondition(split.count == 3)
           precondition(split[0].tableWidth == nil && split[2].tableWidth == nil)
           precondition(split[1].tableWidth == 1040 && split[1].text == table)
