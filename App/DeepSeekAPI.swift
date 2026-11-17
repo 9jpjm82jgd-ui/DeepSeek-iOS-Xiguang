@@ -717,6 +717,61 @@ struct RemoteComputer: Sendable {
 }
 
 extension DeepSeekAPI {
+    struct ComputerCall {
+        let id: String
+        let name: String
+        let arguments: String
+
+        var validationError: String? {
+            guard name == "computer" else { return "仅支持 computer 工具，请使用已提供的工具定义重新请求。" }
+            guard arguments.utf8.count <= 256 * 1024,
+                  let object = try? JSONSerialization.jsonObject(with: Data(arguments.utf8)),
+                  let values = object as? [String: Any],
+                  let operation = values["operation"] as? String,
+                  ["list_files", "read_file", "write_file", "run"].contains(operation) else {
+                return "工具参数必须是包含有效 operation 的 JSON 对象，请修正参数。"
+            }
+            return nil
+        }
+    }
+
+    static func computerCalls(in assistant: [String: Any]) throws -> (message: [String: Any], calls: [ComputerCall]) {
+        guard let value = assistant["tool_calls"], !(value is NSNull) else { return (assistant, []) }
+        guard let rawCalls = value as? [[String: Any]], rawCalls.count <= 64 else {
+            throw Failure(message: "模型返回的工具清单格式无效，请重新生成。")
+        }
+        var identifiers = Set<String>()
+        var calls: [ComputerCall] = []
+        var normalized: [[String: Any]] = []
+        // Validate the entire batch before executing any operation.
+        for raw in rawCalls {
+            guard let id = raw["id"] as? String, !id.isEmpty, identifiers.insert(id).inserted,
+                  raw["type"] == nil || raw["type"] as? String == "function",
+                  let function = raw["function"] as? [String: Any],
+                  let name = function["name"] as? String, !name.isEmpty else {
+                throw Failure(message: "模型返回的工具编号、名称或类型无效，请重新生成。")
+            }
+            let arguments: String
+            if let text = function["arguments"] as? String {
+                arguments = text
+            } else if let object = function["arguments"] as? [String: Any] {
+                arguments = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+            } else {
+                arguments = ""
+            }
+            calls.append(ComputerCall(id: id, name: name, arguments: arguments))
+            var item = raw
+            var normalizedFunction = function
+            normalizedFunction["arguments"] = arguments
+            item["function"] = normalizedFunction
+            item["type"] = "function"
+            normalized.append(item)
+        }
+        var message = assistant
+        message["tool_calls"] = normalized
+        return (message, calls)
+    }
+
     func workOnComputer(_ messages: [Message], effort: ThinkingEffort?, computer: RemoteComputer,
                         onStatus: @MainActor (String) -> Void) async throws -> String {
         _ = try await computer.health()
@@ -752,7 +807,8 @@ extension DeepSeekAPI {
         payload["parallel_tool_calls"] = false
         var records: [String] = []
         var budget = 0
-        for round in 0..<12 {
+        var operations = 0
+        for _ in 0..<12 {
             try Task.checkCancellation()
             await onStatus("电脑插件 · 正在检查任务进度…")
             payload["messages"] = history
@@ -763,7 +819,8 @@ extension DeepSeekAPI {
                   let assistant = choice?["message"] as? [String: Any] else {
                 throw Failure(message: "电脑任务未收到有效响应。")
             }
-            let calls = assistant["tool_calls"] as? [[String: Any]] ?? []
+            let batch = try Self.computerCalls(in: assistant)
+            let calls = batch.calls
             if calls.isEmpty {
                 let conclusion = assistant["content"] as? String ?? ""
                 guard !conclusion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -771,27 +828,30 @@ extension DeepSeekAPI {
                 }
                 return (records + ["任务结论：\n" + conclusion]).joined(separator: "\n\n")
             }
-            guard calls.count == 1, let call = calls.first,
-                  let identifier = call["id"] as? String,
-                  let function = call["function"] as? [String: Any],
-                  function["name"] as? String == "computer",
-                  let arguments = function["arguments"] as? String else {
-                throw Failure(message: "电脑插件收到不支持的工具请求。")
-            }
-            history.append(assistant)
-            await onStatus("电脑插件 · 执行步骤 \(round + 1)…")
-            let result: String
-            do {
-                result = try await computer.execute(arguments)
-            } catch {
+            history.append(batch.message)
+            for call in calls {
                 try Task.checkCancellation()
-                // A dropped response can follow a successful write or command; never replay it automatically.
-                throw Failure(message: "电脑任务连接中断，请先检查电脑端结果再继续。\(error.localizedDescription)")
+                let result: String
+                if let error = call.validationError {
+                    result = String(decoding: try JSONSerialization.data(withJSONObject: ["error": error]), as: UTF8.self)
+                } else if operations >= 12 || budget >= 100_000 {
+                    result = #"{"error":"已达到本轮工具操作上限，此操作未执行。"}"#
+                } else {
+                    operations += 1
+                    await onStatus("电脑插件 · 执行步骤 \(operations)…")
+                    do {
+                        result = try await computer.execute(call.arguments)
+                    } catch {
+                        try Task.checkCancellation()
+                        // The command may have finished even if its response was lost.
+                        throw Failure(message: "电脑任务连接中断，请先检查电脑端结果再继续。\(error.localizedDescription)")
+                    }
+                }
+                records.append("工具：\(call.name)\n操作：\(call.arguments)\n结果：\(result)")
+                budget += call.arguments.utf8.count + result.utf8.count
+                history.append(["role": "tool", "tool_call_id": call.id, "content": result])
             }
-            records.append("操作：\(arguments)\n结果：\(result)")
-            budget += arguments.utf8.count + result.utf8.count
-            history.append(["role": "tool", "tool_call_id": identifier, "content": result])
-            if budget > 100_000 { break }
+            if operations >= 12 || budget >= 100_000 { break }
         }
         return (records + ["已达到本轮工具操作上限，请依据真实记录总结进度与待办。"]).joined(separator: "\n\n")
     }
