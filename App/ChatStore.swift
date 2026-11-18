@@ -70,7 +70,7 @@ final class ChatStore: ObservableObject {
     private var speechTask: Task<Void, Never>?
     private var speechID: UUID?
     private var mayWriteHistory = true
-    private var draftID = UUID()
+    private(set) var draftID = UUID()
     private var drafts: [String: ComposerDraft] = [:]
     private var draftSaveTask: Task<Void, Never>?
     private var draftsDirty = false
@@ -191,7 +191,7 @@ final class ChatStore: ObservableObject {
         guard backup.format == "xiguang-backup", backup.version == 1,
               Set(backup.chats.map(\.id)).count == backup.chats.count,
               backup.chats.allSatisfy({ Set($0.messages.map(\.id)).count == $0.messages.count }),
-              backup.drafts.allSatisfy({ $0.value.attachments.count <= 10 }) else {
+              backup.drafts.allSatisfy({ $0.value.attachments.count <= Self.attachmentLimit }) else {
             throw DeepSeekAPI.Failure(message: "备份格式不兼容或记录有重复。")
         }
         let replaced = Set(backup.chats.map(\.id))
@@ -278,18 +278,21 @@ final class ChatStore: ObservableObject {
         generate(selected, effort: effort, search: search)
     }
 
-    func resendEdited(_ messageID: UUID, in chatID: UUID, text: String,
+    func resendEdited(_ messageID: UUID, in chatID: UUID, text: String, attachments: [Attachment],
                       effort: ThinkingEffort?, search: Bool) -> Bool {
         guard computerAvailable() else { return false }
         let edited = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard selected == chatID, activeGeneration == nil, !working, !recording, !key.isEmpty,
-              !edited.isEmpty, let chatIndex = chats.firstIndex(where: { $0.id == chatID }) else { return false }
+              (!edited.isEmpty || !attachments.isEmpty), attachments.count <= Self.attachmentLimit,
+              let chatIndex = chats.firstIndex(where: { $0.id == chatID }) else { return false }
         let chat = chats[chatIndex]
-        guard let messageIndex = chat.messages.firstIndex(where: { $0.id == messageID && $0.isUser }),
-              edited != chat.messages[messageIndex].text else { return false }
+        guard let messageIndex = chat.messages.firstIndex(where: { $0.id == messageID && $0.isUser }) else { return false }
+        let original = chat.messages[messageIndex]
+        guard edited != original.text || !attachments.isEmpty || !original.attachments.isEmpty else { return false }
 
         var history = Array(chat.messages.prefix(through: messageIndex))
         history[messageIndex].text = edited
+        history[messageIndex].attachments = attachments
         chats[chatIndex].messages = history
         if let through = chat.summaryThrough,
            let boundary = chat.messages.firstIndex(where: { $0.id == through }), boundary >= messageIndex {
@@ -497,40 +500,11 @@ final class ChatStore: ObservableObject {
         persist()
     }
 
-    func addFile(url: URL, mime: String, isPhoto: Bool, rich: Bool) async {
-        guard !working, !key.isEmpty, attachments.count < 10 else { return }
-        working = true
-        let target = draftID
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer {
-            working = false
-            if scoped { url.stopAccessingSecurityScopedResource() }
-        }
-        do {
-            let limit = 32 * 1024 * 1024
-            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard size <= limit else { throw DeepSeekAPI.Failure(message: "此版本单个附件上限为 32 MiB。") }
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            guard data.count <= limit else { throw DeepSeekAPI.Failure(message: "此版本单个附件上限为 32 MiB。") }
-            let item = try await DeepSeekAPI(key: key).upload(name: url.lastPathComponent, mime: mime,
-                                                            data: data, photo: isPhoto, rich: rich)
-            if target == draftID { attachments.append(item) }
-        } catch { self.error = error.localizedDescription }
-    }
+    static let attachmentLimit = 10
 
-    func addPhoto(_ data: Data) async {
-        guard !working, !key.isEmpty, attachments.count < 10 else { return }
-        working = true
-        let target = draftID
-        defer { working = false }
-        do {
-            guard data.count <= 32 * 1024 * 1024 else {
-                throw DeepSeekAPI.Failure(message: "此版本单个附件上限为 32 MiB。")
-            }
-            let item = try await DeepSeekAPI(key: key).upload(name: "照片.jpg", mime: "image/jpeg",
-                                                            data: data, photo: true, rich: false)
-            if target == draftID { attachments.append(item) }
-        } catch { self.error = error.localizedDescription }
+    func appendAttachments(_ items: [Attachment], to target: UUID) {
+        guard target == draftID else { return }
+        attachments.append(contentsOf: items.prefix(max(0, Self.attachmentLimit - attachments.count)))
     }
 
     func startRecording() async {

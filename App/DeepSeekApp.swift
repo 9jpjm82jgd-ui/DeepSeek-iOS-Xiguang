@@ -22,7 +22,7 @@ struct ChatView: View {
     private struct MessageEdit: Identifiable {
         let id: UUID
         let chatID: UUID
-        let originalText: String
+        let original: Message
     }
 
     @StateObject private var store = ChatStore()
@@ -37,10 +37,6 @@ struct ChatView: View {
     @State private var settings = false
     @State private var keyDraft = ""
     @State private var keyError: String?
-    @State private var picker = false
-    @State private var photo: PhotosPickerItem?
-    @State private var photoPicker = false
-    @State private var camera = false
     @State private var renameTarget: Conversation?
     @State private var nameDraft = ""
     @State private var deleteTarget: Conversation?
@@ -53,10 +49,10 @@ struct ChatView: View {
     @State private var queuedBackupImport = false
     @State private var followOutput = true
     @State private var userScrolling = false
-    @State private var submittedEdit: (target: MessageEdit, text: String)?
+    @State private var submittedEdit: (target: MessageEdit, text: String, attachments: [Attachment])?
     @State private var transcriptRevision = UUID()
     @State private var holding = false
-    @State private var photoLoading = false
+    @State private var uploadingAttachments = false
     @State private var plugins = false
     @State private var pluginStatus: String?
     @State private var checkingPlugin = false
@@ -178,9 +174,9 @@ struct ChatView: View {
                 .onDisappear { try? FileManager.default.removeItem(at: item.url.deletingLastPathComponent()) }
         }
         .sheet(item: $messageEdit, onDismiss: resendSubmittedEdit) { edit in
-            EditMessageSheet(originalText: edit.originalText,
-                             onCancel: { messageEdit = nil }) { text in
-                submittedEdit = (target: edit, text: text)
+            EditMessageSheet(original: edit.original, key: store.key, rich: richLayout,
+                             onCancel: { messageEdit = nil }) { text, attachments in
+                submittedEdit = (target: edit, text: text, attachments: attachments)
                 messageEdit = nil
             }
         }
@@ -225,42 +221,6 @@ struct ChatView: View {
                 try store.restoreBackup(from: result.get())
                 transcriptRevision = UUID()
             } catch { store.error = "导入失败。\(error.localizedDescription)" }
-        }
-        .fileImporter(isPresented: $picker, allowedContentTypes: [.item]) { result in
-            switch result {
-            case let .success(url):
-                let ext = url.pathExtension.lowercased()
-                if ["zip", "rar", "7z", "tar", "gz"].contains(ext) {
-                    store.error = "请先解压缩，再添加要发送的文件。"
-                    return
-                }
-                let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
-                let image = ["jpg", "jpeg", "png", "webp", "gif"].contains(ext)
-                Task { await store.addFile(url: url, mime: mime, isPhoto: image, rich: richLayout) }
-            case let .failure(error): store.error = error.localizedDescription
-            }
-        }
-        .photosPicker(isPresented: $photoPicker, selection: $photo, matching: .images)
-        .onChange(of: photo) { _, item in
-            guard let item else { return }
-            photoLoading = true
-            Task {
-                defer { photo = nil; photoLoading = false }
-                do {
-                    guard let data = try await item.loadTransferable(type: Data.self),
-                          let image = UIImage(data: data) else {
-                        throw DeepSeekAPI.Failure(message: "无法打开所选照片。")
-                    }
-                    await uploadPhoto(image)
-                } catch { store.error = error.localizedDescription }
-            }
-        }
-        .fullScreenCover(isPresented: $camera) {
-            CameraPicker { image in
-                camera = false
-                if let image { Task { await uploadPhoto(image) } }
-            }
-            .ignoresSafeArea()
         }
         .alert("重命名对话", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
             TextField("对话名称", text: $nameDraft)
@@ -378,7 +338,7 @@ struct ChatView: View {
     private func resendSubmittedEdit() {
         guard let edit = submittedEdit else { return }
         submittedEdit = nil
-        guard store.resendEdited(edit.target.id, in: edit.target.chatID, text: edit.text,
+        guard store.resendEdited(edit.target.id, in: edit.target.chatID, text: edit.text, attachments: edit.attachments,
                                  effort: activeEffort, search: webSearch) else {
             store.error = "暂时无法重新发送，请确认这条消息仍在当前对话中。"
             return
@@ -412,13 +372,13 @@ struct ChatView: View {
                                         ? { requireKey { store.retry(effort: activeEffort, search: webSearch) } } : nil,
                                         onEdit: message.isUser ? {
                                             guard let chatID = store.selected else { return }
-                                            if store.activeGeneration != nil || store.working || store.recording || photoLoading {
+                                            if store.activeGeneration != nil || store.working || store.recording || uploadingAttachments {
                                                 store.error = "请等待当前操作结束后再编辑。"
                                                 return
                                             }
                                             requireKey {
                                                 inputFocused = false
-                                                messageEdit = MessageEdit(id: message.id, chatID: chatID, originalText: message.text)
+                                                messageEdit = MessageEdit(id: message.id, chatID: chatID, original: message)
                                             }
                                         } : nil,
                                         onFavorite: pending ? nil : {
@@ -573,55 +533,23 @@ struct ChatView: View {
         .accessibilityValue(activeEffort?.label ?? "关闭")
     }
 
-    @ViewBuilder private var attachmentStrip: some View {
-        if !store.attachments.isEmpty {
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(store.attachments) { item in
-                        HStack(spacing: 6) {
-                            Image(systemName: item.isPhoto ? "photo" : "doc")
-                            Text(item.name).lineLimit(1)
-                            Button {
-                                store.attachments.removeAll { $0.id == item.id }
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                            }
-                            .accessibilityLabel("移除附件")
-                        }
-                        .font(.system(size: 12))
-                        .padding(8)
-                        .background(Palette.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
-                    }
-                }
-            }
-            .scrollIndicators(.hidden)
+    private var attachmentStrip: some View {
+        AttachmentStrip(items: store.attachments) { id in
+            store.attachments.removeAll { $0.id == id }
         }
     }
 
     private var attachmentMenu: some View {
-        Menu {
-            if store.key.isEmpty {
-                Button("配置 API Key", systemImage: "key") { showSettings() }
-            } else {
-                Button("照片", systemImage: "photo") { photoPicker = true }
-                Button("拍照", systemImage: "camera") {
-                    if UIImagePickerController.isSourceTypeAvailable(.camera) { camera = true }
-                    else { store.error = "当前设备无法使用相机。" }
-                }
-                Button("文件", systemImage: "folder") { picker = true }
-            }
-        } label: {
-            Image(systemName: "plus.circle")
-                .font(.system(size: 25, weight: .regular))
-                .frame(width: 34, height: 34)
-        }
-        .accessibilityLabel("添加附件")
-        .disabled(store.working || photoLoading || store.recording || store.attachments.count >= 10)
-        .foregroundStyle(Palette.ink)
+        AttachmentPickerMenu(key: store.key, rich: richLayout, destination: store.draftID,
+                             count: store.attachments.count, uploading: $uploadingAttachments,
+                             configureKey: showSettings, onError: { store.error = $0 },
+                             onUpload: { id, items in store.appendAttachments(items, to: id) })
+            .disabled(store.working || store.recording)
+            .foregroundStyle(Palette.ink)
     }
 
     @ViewBuilder private var composerAction: some View {
-        if (store.working || photoLoading) && !holding {
+        if (store.working || uploadingAttachments) && !holding {
             ProgressView().frame(width: 34, height: 34)
         } else if store.activeGeneration != nil {
             Button { store.stop() } label: { actionImage("stop.fill", blue: true) }
@@ -847,25 +775,7 @@ struct ChatView: View {
         }
     }
 
-    private func uploadPhoto(_ photo: UIImage) async {
-        let longest = max(photo.size.width, photo.size.height)
-        guard longest > 0 else { return }
-        let factor = min(1, 2400 / longest)
-        let size = CGSize(width: photo.size.width * factor, height: photo.size.height * factor)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-            photo.draw(in: CGRect(origin: .zero, size: size))
-        }
-        if let data = image.jpegData(compressionQuality: 0.90) {
-            await store.addPhoto(data)
-        } else {
-            store.error = "照片转换失败。"
-        }
-    }
+
 }
 
 private struct FavoritesPage: View {
@@ -925,22 +835,32 @@ private struct MarkdownShareSheet: UIViewControllerRepresentable {
 }
 
 private struct EditMessageSheet: View {
-    let originalText: String
+    let original: Message
+    let key: String
+    let rich: Bool
     let onCancel: () -> Void
-    let onSend: (String) -> Void
+    let onSend: (String, [Attachment]) -> Void
     @State private var text: String
+    @State private var attachments: [Attachment]
+    @State private var uploading = false
+    @State private var uploadError: String?
     @FocusState private var focused: Bool
 
-    init(originalText: String, onCancel: @escaping () -> Void,
-         onSend: @escaping (String) -> Void) {
-        self.originalText = originalText
+    init(original: Message, key: String, rich: Bool, onCancel: @escaping () -> Void,
+         onSend: @escaping (String, [Attachment]) -> Void) {
+        self.original = original
+        self.key = key
+        self.rich = rich
         self.onCancel = onCancel
         self.onSend = onSend
-        _text = State(initialValue: originalText)
+        _text = State(initialValue: original.text)
+        _attachments = State(initialValue: original.attachments)
     }
 
     var body: some View {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let canSubmit = (!trimmed.isEmpty || !attachments.isEmpty)
+            && (trimmed != original.text || !attachments.isEmpty || !original.attachments.isEmpty)
         NavigationStack {
             VStack(alignment: .leading, spacing: 8) {
                 Text("重新发送会清除这条消息之后的内容。")
@@ -950,24 +870,201 @@ private struct EditMessageSheet: View {
                 TextEditor(text: $text)
                     .focused($focused)
                     .accessibilityLabel("消息内容")
+                AttachmentStrip(items: attachments) { id in
+                    attachments.removeAll { $0.id == id }
+                }
+                HStack(spacing: 10) {
+                    AttachmentPickerMenu(key: key, rich: rich, destination: original.id,
+                                         count: attachments.count, uploading: $uploading,
+                                         onError: { uploadError = $0 },
+                                         onUpload: { _, items in attachments.append(contentsOf: items) })
+                    if uploading { ProgressView("正在添加附件…").font(.footnote) }
+                }
             }
             .padding(.horizontal, 12)
+            .padding(.bottom, 8)
             .navigationTitle("编辑消息")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", action: onCancel)
+                    Button("取消", action: onCancel).disabled(uploading)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("重新发送") {
                         focused = false
-                        onSend(trimmed)
+                        onSend(trimmed, attachments)
                     }
-                    .disabled(trimmed.isEmpty || trimmed == originalText)
+                    .disabled(uploading || !canSubmit)
                 }
             }
+            .alert("部分附件未添加", isPresented: Binding(
+                get: { uploadError != nil }, set: { if !$0 { uploadError = nil } }
+            )) {
+                Button("好", role: .cancel) {}
+            } message: { Text(uploadError ?? "") }
         }
-        .defaultFocus($focused, true)
+        .defaultFocus($focused, !original.text.isEmpty)
+        .interactiveDismissDisabled(uploading)
+    }
+}
+
+private struct AttachmentStrip: View {
+    let items: [Attachment]
+    let remove: (UUID) -> Void
+
+    var body: some View {
+        if !items.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(items) { item in
+                        HStack(spacing: 6) {
+                            Image(systemName: item.isPhoto ? "photo" : "doc")
+                            Text(item.name).lineLimit(1)
+                            Button {
+                                remove(item.id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                            }
+                            .accessibilityLabel("移除\(item.name)")
+                        }
+                        .font(.system(size: 12))
+                        .padding(8)
+                        .background(Palette.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+}
+
+@MainActor
+private struct AttachmentPickerMenu: View {
+    let key: String
+    let rich: Bool
+    let destination: UUID
+    let count: Int
+    @Binding var uploading: Bool
+    var configureKey: (() -> Void)? = nil
+    let onError: (String) -> Void
+    let onUpload: (UUID, [Attachment]) -> Void
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var photoPicker = false
+    @State private var filePicker = false
+    @State private var camera = false
+
+    private var remaining: Int { max(0, ChatStore.attachmentLimit - count) }
+
+    var body: some View {
+        Menu {
+            if key.isEmpty {
+                if let configureKey { Button("配置 API Key", systemImage: "key", action: configureKey) }
+            } else {
+                Button("照片", systemImage: "photo") { photoPicker = true }
+                Button("拍照", systemImage: "camera") {
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) { camera = true }
+                    else { onError("当前设备无法使用相机。") }
+                }
+                Button("文件", systemImage: "folder") { filePicker = true }
+            }
+        } label: {
+            Image(systemName: "plus.circle")
+                .font(.system(size: 25, weight: .regular))
+                .frame(width: 34, height: 34)
+        }
+        .accessibilityLabel("添加附件")
+        .disabled(uploading || remaining == 0 || (key.isEmpty && configureKey == nil))
+        .photosPicker(isPresented: $photoPicker, selection: $photos,
+                      maxSelectionCount: max(1, remaining), selectionBehavior: .ordered, matching: .images)
+        .onChange(of: photos) { _, selection in
+            guard !selection.isEmpty else { return }
+            photos = []
+            let batch = Array(selection.prefix(remaining))
+            upload(names: batch.indices.map { "照片 \($0 + 1).jpg" }) { service, index, name in
+                guard let data = try await batch[index].loadTransferable(type: Data.self) else {
+                    throw DeepSeekAPI.Failure(message: "无法打开所选照片。")
+                }
+                let jpeg = try autoreleasepool {
+                    guard let image = UIImage(data: data) else {
+                        throw DeepSeekAPI.Failure(message: "无法打开所选照片。")
+                    }
+                    return try Self.photoData(image)
+                }
+                return try await service.upload(name: name, mime: "image/jpeg", data: jpeg,
+                                                photo: true, rich: false)
+            }
+        }
+        .fileImporter(isPresented: $filePicker, allowedContentTypes: [.item]) { result in
+            switch result {
+            case let .success(url):
+                upload(names: [url.lastPathComponent]) { service, _, name in
+                    let ext = url.pathExtension.lowercased()
+                    if ["zip", "rar", "7z", "tar", "gz"].contains(ext) {
+                        throw DeepSeekAPI.Failure(message: "请先解压缩，再添加要发送的文件。")
+                    }
+                    let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+                    let isPhoto = ["jpg", "jpeg", "png", "webp", "gif"].contains(ext)
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    let limit = 32 * 1024 * 1024
+                    let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    guard size <= limit else { throw DeepSeekAPI.Failure(message: "单个附件上限为 32 MiB。") }
+                    let data = try Data(contentsOf: url, options: .mappedIfSafe)
+                    guard data.count <= limit else { throw DeepSeekAPI.Failure(message: "单个附件上限为 32 MiB。") }
+                    return try await service.upload(name: name, mime: mime, data: data, photo: isPhoto, rich: rich)
+                }
+            case let .failure(error): onError(error.localizedDescription)
+            }
+        }
+        .fullScreenCover(isPresented: $camera) {
+            CameraPicker { image in
+                camera = false
+                guard let image else { return }
+                upload(names: ["照片.jpg"]) { service, _, name in
+                    let data = try Self.photoData(image)
+                    return try await service.upload(name: name, mime: "image/jpeg", data: data,
+                                                    photo: true, rich: false)
+                }
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private func upload(names: [String],
+                        transfer: @escaping (DeepSeekAPI, Int, String) async throws -> Attachment) {
+        guard !key.isEmpty, !uploading, !names.isEmpty, names.count <= remaining else { return }
+        uploading = true
+        let service = DeepSeekAPI(key: key)
+        Task {
+            defer { uploading = false }
+            var uploaded: [Attachment] = []
+            var failures: [String] = []
+            for (index, name) in names.enumerated() {
+                do { uploaded.append(try await transfer(service, index, name)) }
+                catch { failures.append("\(name) · \(error.localizedDescription)") }
+            }
+            if !uploaded.isEmpty { onUpload(destination, uploaded) }
+            if !failures.isEmpty { onError(failures.joined(separator: "\n")) }
+        }
+    }
+
+    private static func photoData(_ photo: UIImage) throws -> Data {
+        let longest = max(photo.size.width, photo.size.height)
+        guard longest > 0 else { throw DeepSeekAPI.Failure(message: "无法打开所选照片。") }
+        let factor = min(1, 2400 / longest)
+        let size = CGSize(width: max(1, photo.size.width * factor), height: max(1, photo.size.height * factor))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            photo.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard let data = image.jpegData(compressionQuality: 0.90), data.count <= 32 * 1024 * 1024 else {
+            throw DeepSeekAPI.Failure(message: "照片转换失败。")
+        }
+        return data
     }
 }
 

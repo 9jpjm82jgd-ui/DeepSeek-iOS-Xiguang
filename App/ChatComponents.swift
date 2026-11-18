@@ -135,20 +135,13 @@ struct MessageView: View {
                         .font(.system(size: 13)).lineLimit(1)
                         .padding(10).background(Palette.raised, in: RoundedRectangle(cornerRadius: 10))
                         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.border.opacity(0.6), lineWidth: 0.5) }
+                        .contextMenu { userActions }
                 }
                 if !message.text.isEmpty {
                     Text(verbatim: message.text).font(.system(size: 16))
                         .padding(.horizontal, 15).padding(.vertical, 11)
                         .background(Palette.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 17))
-                        .contextMenu {
-                            Button("复制", systemImage: "document.on.document") {
-                                UIPasteboard.general.string = message.text
-                            }
-                            if let onEdit {
-                                Button("编辑", systemImage: "pencil", action: onEdit)
-                            }
-                            libraryActions
-                        }
+                        .contextMenu { userActions }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -261,6 +254,16 @@ struct MessageView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    @ViewBuilder private var userActions: some View {
+        if message.hasText {
+            Button("复制", systemImage: "document.on.document") {
+                UIPasteboard.general.string = message.text
+            }
+        }
+        if let onEdit { Button("编辑", systemImage: "pencil", action: onEdit) }
+        libraryActions
     }
 
     @ViewBuilder private var libraryActions: some View {
