@@ -281,19 +281,13 @@ struct ChatView: View {
             header
             if store.messages.isEmpty {
                 GeometryReader { proxy in
-                    VStack(spacing: 22) {
-                        Picker("会话模式", selection: Binding(get: { store.mode }, set: store.chooseMode)) {
-                            ForEach(SessionMode.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 240)
-                        Text(store.mode == .chat ? "今天想聊些什么？" : "今天想完成什么工作？")
-                        .font(.system(size: 19, weight: .semibold))
-                        .minimumScaleFactor(0.7)
-                        .lineLimit(1)
+                    Picker("会话模式", selection: Binding(get: { store.mode }, set: store.chooseMode)) {
+                        ForEach(SessionMode.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
                     }
-                        .frame(width: proxy.size.width - 32)
-                        .position(x: proxy.size.width / 2, y: proxy.size.height * 0.50)
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 240)
+                    .frame(width: proxy.size.width - 32)
+                    .position(x: proxy.size.width / 2, y: proxy.size.height * 0.50)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { inputFocused = false }
