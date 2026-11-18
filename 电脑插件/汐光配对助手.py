@@ -93,6 +93,7 @@ class PairingWindow:
         self.window.minsize(540, 315)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.process = None
+        self.qr_window = None
         self.results = queue.Queue()
         self.folder = tk.StringVar()
         self.address = tk.StringVar()
@@ -137,6 +138,8 @@ class PairingWindow:
             button.grid(row=row, column=2, sticky="ew")
             self.copy_buttons.append(button)
 
+        self.qr_button = ttk.Button(panel, text="显示二维码", command=self.show_qr, state="disabled")
+        self.qr_button.grid(row=6, column=0, sticky="w", padx=(0, 8), pady=(8, 0))
         self.start_button = ttk.Button(panel, text="启动配对", command=self.start)
         self.start_button.grid(row=6, column=1, sticky="w", pady=(8, 0))
         self.stop_button = ttk.Button(panel, text="停止服务", command=self.stop, state="disabled")
@@ -177,6 +180,10 @@ class PairingWindow:
         self.address_box.configure(state="disabled" if running else "readonly")
         self.stop_button.configure(state="normal" if running else "disabled")
         if not running:
+            self.qr_button.configure(state="disabled")
+            if self.qr_window is not None and self.qr_window.winfo_exists():
+                self.qr_window.destroy()
+            self.qr_window = None
             self.code.set("")
             for button in self.copy_buttons:
                 button.configure(state="disabled")
@@ -225,10 +232,45 @@ class PairingWindow:
                     self.code.set(token)
                     for button in self.copy_buttons:
                         button.configure(state="normal")
-                    self.status.set("服务已启动。将地址和校验码填入手机的工作插件。")
+                    self.qr_button.configure(state="normal")
+                    self.status.set("服务已启动。手机可扫码配对，也可手动输入地址和校验码。")
         if self.process is not None and self.process.poll() is not None:
             self.stop("电脑服务已退出。")
         self.window.after(120, self.check_status)
+
+    def show_qr(self):
+        if not self.code.get():
+            return
+        if self.qr_window is not None and self.qr_window.winfo_exists():
+            self.qr_window.lift()
+            return
+        try:
+            import qrcode
+        except ImportError:
+            self.status.set("未安装 qrcode，可手动填写地址和校验码。")
+            return
+
+        payload = json.dumps({
+            "format": "xiguang-pair-v1", "address": self.url.get(), "token": self.code.get(),
+        }, separators=(",", ":"))
+        qr = qrcode.QRCode(border=4)
+        qr.add_data(payload)
+        matrix = qr.get_matrix()
+        scale = 6
+        size = len(matrix) * scale
+        dialog = tk.Toplevel(self.window)
+        dialog.title("用汐光回信扫码配对")
+        dialog.transient(self.window)
+        dialog.resizable(False, False)
+        ttk.Label(dialog, text="手机打开「工作插件」，点「扫码配对」。").pack(padx=12, pady=(12, 0))
+        canvas = tk.Canvas(dialog, width=size, height=size, background="white", highlightthickness=0)
+        canvas.pack(padx=12, pady=12)
+        for row, values in enumerate(matrix):
+            for column, dark in enumerate(values):
+                if dark:
+                    x, y = column * scale, row * scale
+                    canvas.create_rectangle(x, y, x + scale, y + scale, fill="black", width=0)
+        self.qr_window = dialog
 
     def copy(self, variable):
         if variable.get():

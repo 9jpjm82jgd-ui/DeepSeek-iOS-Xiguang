@@ -204,6 +204,25 @@ struct MessageView: View {
                 if !pending, let notice = message.teamNotice {
                     Text(notice).font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
+                if !pending, let usage = message.ultraUsage, !usage.isEmpty {
+                    DisclosureGroup("Ultra 用量") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(UsageStage.allCases, id: \.self) { stage in
+                                if let row = usage[stage] {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(stage.rawValue).fontWeight(.semibold)
+                                        Text("输入 \(row.input.formatted()) · 输出 \(row.output.formatted()) Token")
+                                        if row.retries > 0 { Text("重试 \(row.retries) 次") }
+                                        if row.unreported > 0 { Text("\(row.unreported) 个请求未返回用量") }
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 6)
+                    }
+                    .font(.footnote)
+                }
                 if !pending && (message.hasText || onRetry != nil) {
                     HStack(spacing: 17) {
                         if message.hasText {

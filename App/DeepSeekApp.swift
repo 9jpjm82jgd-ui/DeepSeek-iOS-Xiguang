@@ -4,6 +4,7 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
+import VisionKit
 
 @main
 @MainActor
@@ -59,6 +60,7 @@ struct ChatView: View {
     @State private var plugins = false
     @State private var pluginStatus: String?
     @State private var checkingPlugin = false
+    @State private var pairScanner = false
 
     private var canSend: Bool {
         !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.attachments.isEmpty
@@ -107,6 +109,7 @@ struct ChatView: View {
                             .keyboardType(.URL)
                         SecureField("连接密钥", text: $store.computerToken)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button("扫码配对", systemImage: "qrcode.viewfinder") { pairScanner = true }
                         Button("测试连接") {
                             checkingPlugin = true
                             Task {
@@ -123,6 +126,12 @@ struct ChatView: View {
                         if let pluginStatus { Text(pluginStatus).font(.footnote) }
                     }
                     Section {
+                        NavigationLink("电脑工作任务") {
+                            ComputerTasksPage(computer: RemoteComputer(address: store.computerAddress,
+                                                                       token: store.computerToken))
+                        }
+                    }
+                    Section {
                         Text("工作模式启用后，AI 可读取和修改配置的项目文件，并在电脑上执行命令和测试。")
                         Text("请在自己的电脑上运行配套服务，填写地址与连接密钥。电脑和手机需要能互相访问。")
                             .foregroundStyle(.secondary)
@@ -131,6 +140,19 @@ struct ChatView: View {
                     }
                 }
                 .navigationTitle("工作插件")
+                .sheet(isPresented: $pairScanner) {
+                    PairingScannerPage { value in
+                        pairScanner = false
+                        guard let pair = ComputerPairing(value) else {
+                            pluginStatus = "请扫描汐光配对助手上的二维码。"
+                            return
+                        }
+                        store.computerAddress = pair.address
+                        store.computerToken = pair.token
+                        store.computerEnabled = true
+                        pluginStatus = "已填入配对信息，可以测试连接并保存。"
+                    }
+                }
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("保存") {
@@ -1030,6 +1052,270 @@ private struct CameraPicker: UIViewControllerRepresentable {
         func imagePickerController(_ picker: UIImagePickerController,
                                    didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             finish(info[.originalImage] as? UIImage)
+        }
+    }
+}
+
+private struct ComputerPairing: Decodable {
+    let format: String
+    let address: String
+    let token: String
+
+    init?(_ value: String) {
+        guard value.utf8.count < 1024,
+              let pair = try? JSONDecoder().decode(Self.self, from: Data(value.utf8)),
+              pair.format == "xiguang-pair-v1",
+              pair.token.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
+              let url = URLComponents(string: pair.address), url.scheme == "http",
+              let host = url.host, host.range(of: "^([0-9]{1,3}\\.){3}[0-9]{1,3}$", options: .regularExpression) != nil,
+              let port = url.port, (1...65535).contains(port),
+              url.user == nil, url.password == nil, url.path.isEmpty, url.query == nil, url.fragment == nil
+        else { return nil }
+        self = pair
+    }
+}
+
+private struct PairingScannerPage: View {
+    let onScan: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var authorized = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if authorized {
+                    ComputerQRScanner(onScan: onScan, onError: { error = $0; authorized = false })
+                } else if let error {
+                    ContentUnavailableView("无法扫码", systemImage: "camera", description: Text(error))
+                } else {
+                    ProgressView()
+                }
+            }
+            .navigationTitle("扫码配对")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("关闭") { dismiss() } }
+        }
+        .task {
+            guard DataScannerViewController.isSupported else {
+                error = "当前设备可使用手动配对。"
+                return
+            }
+            let allowed = await AVCaptureDevice.requestAccess(for: .video)
+            authorized = allowed && DataScannerViewController.isAvailable
+            if !authorized { error = "请在系统设置允许相机访问，或手动输入地址和校验码。" }
+        }
+    }
+}
+
+private struct ComputerQRScanner: UIViewControllerRepresentable {
+    let onScan: (String) -> Void
+    let onError: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onScan: onScan, onError: onError) }
+
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
+                                                recognizesMultipleItems: false)
+        scanner.delegate = context.coordinator
+        let coordinator = context.coordinator
+        Task { @MainActor in
+            do {
+                try scanner.startScanning()
+            } catch {
+                coordinator.onError("相机暂时不可用，可以手动输入配对信息。")
+            }
+        }
+        return scanner
+    }
+
+    func updateUIViewController(_ controller: DataScannerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ controller: DataScannerViewController, coordinator: Coordinator) {
+        controller.stopScanning()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        let onScan: (String) -> Void
+        let onError: (String) -> Void
+        var scanned = false
+
+        init(onScan: @escaping (String) -> Void, onError: @escaping (String) -> Void) {
+            self.onScan = onScan
+            self.onError = onError
+        }
+
+        func dataScanner(_ scanner: DataScannerViewController, didAdd addedItems: [RecognizedItem],
+                         allItems: [RecognizedItem]) {
+            guard !scanned else { return }
+            for item in addedItems {
+                if case .barcode(let barcode) = item, let value = barcode.payloadStringValue {
+                    scanned = true
+                    scanner.stopScanning()
+                    onScan(value)
+                    break
+                }
+            }
+        }
+
+        func dataScanner(_ scanner: DataScannerViewController,
+                         becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
+            onError("相机暂时不可用，可以手动输入配对信息。")
+        }
+    }
+}
+
+private struct ComputerTasksPage: View {
+    let computer: RemoteComputer
+    @State private var tasks: [ComputerTask] = []
+    @State private var error: String?
+    @State private var loaded = false
+
+    var body: some View {
+        List {
+            if let error { Text(error).foregroundStyle(.secondary) }
+            if !loaded, error == nil { ProgressView() }
+            if loaded, tasks.isEmpty, error == nil { Text("这个项目暂无工作记录。").foregroundStyle(.secondary) }
+            ForEach(tasks) { task in
+                NavigationLink {
+                    ComputerTaskPage(computer: computer, id: task.id)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(task.statusLabel)
+                        Text(Date(timeIntervalSince1970: task.started), format: .dateTime.month().day().hour().minute().second())
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("电脑工作任务")
+        .task {
+            while !Task.isCancelled {
+                do {
+                    tasks = try await computer.tasks()
+                    loaded = true
+                    error = nil
+                } catch {
+                    if !Task.isCancelled { self.error = error.localizedDescription }
+                }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+}
+
+private struct ComputerTaskPage: View {
+    let computer: RemoteComputer
+    let id: UUID
+    @State private var detail: ComputerTaskDetails?
+    @State private var error: String?
+    @State private var undoTarget: ComputerTaskDetails.Change?
+    @State private var undoError: String?
+    @State private var undoing = false
+
+    var body: some View {
+        List {
+            if let error { Text(error).foregroundStyle(.secondary) }
+            if let detail {
+                Section("执行步骤") {
+                    if detail.steps.isEmpty { Text("暂无电脑操作。").foregroundStyle(.secondary) }
+                    ForEach(Array(detail.steps.enumerated()), id: \.offset) { _, step in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(step.label).font(.subheadline.monospaced())
+                            let duration = Int(max(0, (step.finished ?? Date().timeIntervalSince1970) - step.started))
+                            Text(step.exitCode.map { "\(duration) 秒 · 退出码 \($0)" }
+                                 ?? "\(duration) 秒").font(.footnote).foregroundStyle(.secondary)
+                            if !step.log.isEmpty {
+                                Text(step.log).font(.caption.monospaced()).textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+                Section("文件改动") {
+                    if detail.changes.isEmpty { Text("暂无可预览的改动。").foregroundStyle(.secondary) }
+                    ForEach(detail.changes) { change in
+                        NavigationLink {
+                            ComputerDiffPage(computer: computer, id: id, change: change)
+                        } label: {
+                            Text(change.path)
+                            if change.undone { Text("已撤销").foregroundStyle(.secondary) }
+                        }
+                        .swipeActions {
+                            if !change.undone, ["completed", "interrupted"].contains(detail.status), !undoing {
+                                Button("撤销", role: .destructive) { undoTarget = change }
+                            }
+                        }
+                    }
+                    if detail.limited {
+                        Text("部分体积较大或非文本文件的改动无法记录。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            } else if error == nil {
+                ProgressView()
+            }
+        }
+        .navigationTitle("工作详情")
+        .task {
+            while !Task.isCancelled {
+                await refresh()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        .confirmationDialog("撤销文件改动？", isPresented: Binding(
+            get: { undoTarget != nil }, set: { if !$0 { undoTarget = nil } }
+        ), presenting: undoTarget) { change in
+            Button("撤销", role: .destructive) {
+                undoing = true
+                Task {
+                    defer { undoing = false }
+                    do {
+                        try await computer.undo(id, index: change.index)
+                        await refresh()
+                    } catch { undoError = error.localizedDescription }
+                }
+            }
+        } message: { change in
+            Text("恢复该任务开始修改此文件之前的版本。\n\(change.path)")
+        }
+        .alert("撤销失败", isPresented: Binding(
+            get: { undoError != nil }, set: { if !$0 { undoError = nil } }
+        )) { Button("好", role: .cancel) {} } message: { Text(undoError ?? "") }
+    }
+
+    private func refresh() async {
+        do {
+            detail = try await computer.details(id)
+            error = nil
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct ComputerDiffPage: View {
+    let computer: RemoteComputer
+    let id: UUID
+    let change: ComputerTaskDetails.Change
+    @State private var patch: String?
+    @State private var error: String?
+
+    var body: some View {
+        ScrollView([.horizontal, .vertical]) {
+            if let patch {
+                Text(patch.isEmpty ? "文件内容一致。" : patch)
+                    .font(.footnote.monospaced()).textSelection(.enabled).padding()
+            } else if let error {
+                Text(error).padding()
+            } else {
+                ProgressView().padding()
+            }
+        }
+        .navigationTitle("改动预览")
+        .task {
+            do { patch = try await computer.diff(id, index: change.index) }
+            catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }
 }

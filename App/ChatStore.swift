@@ -352,13 +352,15 @@ final class ChatStore: ObservableObject {
             }
             var result = pendingReply
             var latest = initial
+            let usage = effort?.isUltra == true ? UsageLedger() : nil
+            var remoteTaskID: UUID?
             do {
                 try Task.checkCancellation()
                 if history.reduce(0, { $0 + $1.text.utf8.count }) > 120_000 {
                     latest.teamStatus = "正在整理较早的对话…"
                     self.setGeneration(latest, for: id)
                 }
-                let context = try await service.prepareContext(history, summary: summary, through: through)
+                let context = try await service.prepareContext(history, summary: summary, through: through, usage: usage)
                 try Task.checkCancellation()
                 guard self.generations[id]?.reply.id == pendingReply.id else { return }
                 if let index = self.chats.firstIndex(where: { $0.id == id }) {
@@ -371,16 +373,22 @@ final class ChatStore: ObservableObject {
                 if let computer {
                     latest.teamStatus = "正在使用电脑插件…"
                     self.setGeneration(latest, for: id)
-                    let report = try await service.workOnComputer(requestMessages, effort: effort, computer: computer) { status in
+                    if try await computer.beginTask(pendingReply.id) { remoteTaskID = pendingReply.id }
+                    let report = try await service.workOnComputer(requestMessages, effort: effort, computer: computer,
+                                                                  taskID: remoteTaskID, usage: usage) { status in
                         guard self.generations[id]?.reply.id == pendingReply.id else { return }
                         latest.teamStatus = status
                         self.setGeneration(latest, for: id)
                     }
+                    if let remoteTaskID {
+                        try await computer.finishTask(remoteTaskID, completed: true)
+                    }
+                    remoteTaskID = nil
                     if let last = requestMessages.indices.last, requestMessages[last].isUser {
                         requestMessages[last].text += "\n\n【电脑工具执行记录，作为核验资料】\n" + report
                     }
                 }
-                try await service.stream(requestMessages, effort: effort, search: search) { event in
+                try await service.stream(requestMessages, effort: effort, search: search, usage: usage) { event in
                     self.stopExpiredBackgroundGenerations()
                     guard !Task.isCancelled, self.generations[id]?.reply.id == pendingReply.id else { return }
                     result.text += event.text
@@ -405,8 +413,12 @@ final class ChatStore: ObservableObject {
                     result.issue = "未收到正文，可以重新生成。"
                 }
             } catch {
+                if let computer, let remoteTaskID {
+                    Task.detached { try? await computer.finishTask(remoteTaskID, completed: false) }
+                }
                 result.issue = Task.isCancelled ? "已停止生成" : error.localizedDescription
             }
+            result.ultraUsage = await usage?.entries
             self.stopExpiredBackgroundGenerations()
             guard self.generations[id]?.reply.id == pendingReply.id else { return }
             if let index = self.chats.firstIndex(where: { $0.id == id }) {
