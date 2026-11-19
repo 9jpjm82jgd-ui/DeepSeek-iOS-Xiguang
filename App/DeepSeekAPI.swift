@@ -172,6 +172,39 @@ struct DeepSeekAPI: Sendable {
         var errorDescription: String? { message }
     }
 
+    struct AccountBalance: Decodable, Sendable {
+        struct Amount: Decodable, Sendable {
+            let currency: String
+            let totalBalance: String
+            let grantedBalance: String
+            let toppedUpBalance: String
+        }
+
+        let isAvailable: Bool
+        let balanceInfos: [Amount]
+    }
+
+    private static let balanceSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 20
+        return URLSession(configuration: config, delegate: SameOrigin(), delegateQueue: nil)
+    }()
+
+    func balance() async throws -> AccountBalance {
+        var request = try request("user/balance")
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let data = try await perform(request, session: Self.balanceSession)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        do {
+            return try decoder.decode(AccountBalance.self, from: data)
+        } catch {
+            throw Failure(message: "DeepSeek 返回的余额数据格式有误。")
+        }
+    }
+
     struct Update: Sendable {
         var text = ""
         var reasoning = ""
@@ -688,8 +721,8 @@ struct DeepSeekAPI: Sendable {
         return request
     }
 
-    private func perform(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await Self.session.data(for: request)
+    private func perform(_ request: URLRequest, session: URLSession = DeepSeekAPI.session) async throws -> Data {
+        let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw Self.httpFailure(status, body: data) }
         return data

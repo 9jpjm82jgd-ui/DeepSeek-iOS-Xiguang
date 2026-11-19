@@ -189,7 +189,7 @@ struct ChatView: View {
                 backupImport = true
             }
         }) {
-            SettingsPage(key: $keyDraft, richLayout: $richLayout, autoplay: $store.autoplay,
+            SettingsPage(key: $keyDraft, savedKey: store.key, richLayout: $richLayout, autoplay: $store.autoplay,
                          backup: {
                              do {
                                  let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1070,6 +1070,7 @@ private struct AttachmentPickerMenu: View {
 
 private struct SettingsPage: View {
     @Binding var key: String
+    let savedKey: String
     @Binding var richLayout: Bool
     @Binding var autoplay: Bool
     var backup: () -> Void
@@ -1102,6 +1103,7 @@ private struct SettingsPage: View {
                 } footer: {
                     Text("密钥保存在本机钥匙串。对话、录音及附件会发送至 DeepSeek API，按 API 账户计费。")
                 }
+                BalanceSection(key: savedKey)
                 Section("对话") {
                     Toggle("保留文档图表", isOn: $richLayout)
                     Toggle("自动朗读回复", isOn: $autoplay)
@@ -1123,6 +1125,75 @@ private struct SettingsPage: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭", action: close) }
                 ToolbarItem(placement: .confirmationAction) { Button("保存", action: save).fontWeight(.semibold) }
+            }
+        }
+    }
+}
+
+private struct BalanceSection: View {
+    let key: String
+    @State private var balance: DeepSeekAPI.AccountBalance?
+    @State private var updatedAt: Date?
+    @State private var loading = false
+    @State private var error: String?
+    @State private var refreshID = UUID()
+
+    var body: some View {
+        Section("API 余额") {
+            if key.isEmpty {
+                Text("保存 DeepSeek API Key 后即可查询余额。")
+                    .foregroundStyle(.secondary)
+            } else {
+                if let balance {
+                    ForEach(Array(balance.balanceInfos.enumerated()), id: \.offset) { _, amount in
+                        VStack(alignment: .leading, spacing: 6) {
+                            LabeledContent("可用余额", value: "\(amount.totalBalance) \(amount.currency)")
+                                .fontWeight(.semibold)
+                            LabeledContent("充值余额", value: amount.toppedUpBalance)
+                            LabeledContent("赠金余额", value: amount.grantedBalance)
+                        }
+                        .monospacedDigit()
+                    }
+                    if balance.balanceInfos.isEmpty {
+                        Text("DeepSeek 暂未返回余额明细。").foregroundStyle(.secondary)
+                    }
+                    if !balance.isAvailable {
+                        Text("当前账户余额不足以调用 API。").foregroundStyle(.secondary)
+                    }
+                }
+                if let updatedAt {
+                    Text("上次查询 \(updatedAt.formatted(date: .omitted, time: .shortened))")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if let error {
+                    Text(error).font(.footnote).foregroundStyle(.secondary)
+                }
+                Button {
+                    refreshID = UUID()
+                } label: {
+                    HStack {
+                        Label("刷新余额", systemImage: "arrow.clockwise")
+                        if loading {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(loading)
+            }
+        }
+        .task(id: refreshID) {
+            guard !key.isEmpty else { return }
+            loading = true
+            error = nil
+            defer { if !Task.isCancelled { loading = false } }
+            do {
+                let result = try await DeepSeekAPI(key: key).balance()
+                try Task.checkCancellation()
+                balance = result
+                updatedAt = Date()
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
     }
