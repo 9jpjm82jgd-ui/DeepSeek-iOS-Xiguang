@@ -175,7 +175,7 @@ struct MessageView: View {
                 }
                 if message.hasText {
                     MarkdownReply(text: message.text, contentWidth: contentWidth, tableColumnWidth: tableColumnWidth,
-                                  selectable: !pending)
+                                  selectable: !pending, onSelect: { selectingReply = true })
                         .equatable()
                 }
                 if !message.sources.isEmpty {
@@ -221,6 +221,10 @@ struct MessageView: View {
                     HStack(spacing: 17) {
                         if message.hasText {
                             CopyButton(text: message.text)
+                            Button { selectingReply = true } label: {
+                                Image(systemName: "text.viewfinder").frame(width: 19)
+                            }
+                            .accessibilityLabel("选择回复文字")
                             if let onRead {
                                 Button(action: onRead) {
                                     Image(systemName: isReading ? "speaker.wave.3" : "speaker.wave.2")
@@ -234,7 +238,6 @@ struct MessageView: View {
                             ShareLink(item: message.text) { Image(systemName: "square.and.arrow.up") }
                                 .accessibilityLabel("分享回复")
                             Menu {
-                                Button("选择回复文字", systemImage: "text.viewfinder") { selectingReply = true }
                                 libraryActions
                             } label: {
                                 Image(systemName: message.savedAt == nil ? "ellipsis.circle" : "bookmark.fill")
@@ -318,6 +321,12 @@ private struct MarkdownReply: View, Equatable {
     let contentWidth: CGFloat
     let tableColumnWidth: CGFloat
     let selectable: Bool
+    let onSelect: () -> Void
+
+    static func == (lhs: MarkdownReply, rhs: MarkdownReply) -> Bool {
+        lhs.text == rhs.text && lhs.contentWidth == rhs.contentWidth
+            && lhs.tableColumnWidth == rhs.tableColumnWidth && lhs.selectable == rhs.selectable
+    }
 
     private struct Block {
         var language: String?
@@ -388,7 +397,8 @@ private struct MarkdownReply: View, Equatable {
                     .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.border.opacity(0.6), lineWidth: 0.5) }
                 } else if block.text.contains(where: { !$0.isWhitespace }) {
                     FormattedMarkdownBlock(text: block.text, contentWidth: contentWidth,
-                                           tableColumnWidth: tableColumnWidth, selectable: selectable)
+                                           tableColumnWidth: tableColumnWidth, selectable: selectable,
+                                           onSelect: onSelect)
                         .equatable()
                 }
             }
@@ -401,6 +411,12 @@ private struct FormattedMarkdownBlock: View, Equatable {
     let contentWidth: CGFloat
     let tableColumnWidth: CGFloat
     let selectable: Bool
+    let onSelect: () -> Void
+
+    static func == (lhs: FormattedMarkdownBlock, rhs: FormattedMarkdownBlock) -> Bool {
+        lhs.text == rhs.text && lhs.contentWidth == rhs.contentWidth
+            && lhs.tableColumnWidth == rhs.tableColumnWidth && lhs.selectable == rhs.selectable
+    }
 
     var body: some View {
         let markdown = Self.normalizedMathDelimiters(in: text)
@@ -440,6 +456,7 @@ private struct FormattedMarkdownBlock: View, Equatable {
         .defaultScrollAnchor(.leading)
         .frame(width: contentWidth, alignment: .leading)
         .clipped()
+        .simultaneousGesture(TapGesture(count: 2).onEnded { _ in onSelect() }, including: selectable ? .all : .none)
     }
 
 
@@ -471,15 +488,37 @@ private struct FormattedMarkdownBlock: View, Equatable {
 private struct ReplySelectionSheet: View {
     let text: String
     @Environment(\.dismiss) private var dismiss
+    @State private var selection = ""
+    @State private var copied = false
 
     var body: some View {
         NavigationStack {
-            GeometryReader { geometry in
-                ScrollView {
-                    SentenceText(text: text)
-                        .frame(width: max(1, geometry.size.width - 36), alignment: .leading)
-                        .padding(18)
+            VStack(spacing: 0) {
+                Text("双击一句话或长按文字，再拖动选区两端。")
+                    .font(.footnote)
+                    .foregroundStyle(Palette.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                Divider()
+                SentenceText(text: text, scrolls: true) { value in
+                    selection = value
+                    copied = false
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider()
+                Button {
+                    UIPasteboard.general.string = selection
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    copied = true
+                } label: {
+                    Label(copied ? "已复制" : "复制选中文字",
+                          systemImage: copied ? "checkmark" : "document.on.document")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selection.isEmpty)
+                .padding(12)
             }
             .navigationTitle("选择回复文字")
             .navigationBarTitleDisplayMode(.inline)
@@ -490,6 +529,8 @@ private struct ReplySelectionSheet: View {
 
 private struct SentenceText: UIViewRepresentable {
     let text: String
+    var scrolls = false
+    var onSelectionChanged: ((String) -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     // Keep specialized block rendering for Markdown structures and formulas.
@@ -510,18 +551,17 @@ private struct SentenceText: UIViewRepresentable {
         view.backgroundColor = .clear
         view.isEditable = false
         view.isSelectable = true
-        view.isScrollEnabled = false
-        view.textContainerInset = .zero
+        view.isScrollEnabled = scrolls
+        view.textContainerInset = scrolls ? UIEdgeInsets(top: 12, left: 18, bottom: 12, right: 18) : .zero
         view.textContainer.lineFragmentPadding = 0
         view.textContainer.lineBreakMode = .byWordWrapping
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.selectSentence(_:)))
+        let coordinator = context.coordinator
+        view.delegate = coordinator
+        let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.selectSentence(_:)))
         tap.numberOfTapsRequired = 2
-        for gesture in view.gestureRecognizers ?? [] {
-            if let existingTap = gesture as? UITapGestureRecognizer, existingTap.numberOfTapsRequired == 2 {
-                existingTap.require(toFail: tap)
-            }
-        }
+        tap.cancelsTouchesInView = false
+        tap.delegate = coordinator
         view.addGestureRecognizer(tap)
         return view
     }
@@ -529,14 +569,21 @@ private struct SentenceText: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func updateUIView(_ view: UITextView, context: Context) {
-        guard context.coordinator.text != text || context.coordinator.typeSize != dynamicTypeSize else { return }
-        context.coordinator.text = text
-        context.coordinator.typeSize = dynamicTypeSize
+        let coordinator = context.coordinator
+        coordinator.onSelectionChanged = onSelectionChanged
+        guard coordinator.text != text || coordinator.typeSize != dynamicTypeSize else { return }
+        coordinator.text = text
+        coordinator.typeSize = dynamicTypeSize
+        let oldRange = view.selectedRange
+        let previouslyDisplayed = view.text
         view.attributedText = Self.displayText(text, traits: view.traitCollection)
+        if view.text == previouslyDisplayed, oldRange.location != NSNotFound {
+            view.selectedRange = oldRange
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        guard !scrolls, let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         return CGSize(width: width, height: ceil(height))
     }
@@ -574,51 +621,91 @@ private struct SentenceText: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UIEditMenuInteractionDelegate {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate, UITextViewDelegate, UIEditMenuInteractionDelegate {
         var text: String?
         var typeSize: DynamicTypeSize?
+        var onSelectionChanged: ((String) -> Void)?
         private weak var textView: UITextView?
+        private var lastSelection: String?
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard onSelectionChanged != nil else { return }
+            let selection = Self.selectedText(in: textView) ?? ""
+            guard lastSelection != selection else { return }
+            lastSelection = selection
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.lastSelection == selection else { return }
+                self.onSelectionChanged?(selection)
+            }
+        }
 
         @objc func selectSentence(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view as? UITextView else { return }
             let point = gesture.location(in: view)
-            guard let position = view.closestPosition(to: point) else { return }
+            guard let position = view.characterRange(at: point)?.start ?? view.closestPosition(to: point) else { return }
             let offset = view.offset(from: view.beginningOfDocument, to: position)
-            let text = view.text ?? ""
+            let content = view.text ?? ""
+            guard let selected = Self.sentence(in: content, at: offset) else { return }
+            // Let UIKit finish its own tap handling before expanding the selection to the sentence.
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view, view.window != nil, view.text == content,
+                      view.isFirstResponder || view.becomeFirstResponder() else { return }
+                view.selectedRange = selected
+                self.textViewDidChangeSelection(view)
+                self.textView = view
+                let menu: UIEditMenuInteraction
+                if let native = view.interactions.compactMap({ $0 as? UIEditMenuInteraction }).first {
+                    menu = native
+                } else {
+                    menu = UIEditMenuInteraction(delegate: self)
+                    view.addInteraction(menu)
+                }
+                menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+            }
+        }
+
+        private static func sentence(in text: String, at offset: Int) -> NSRange? {
             let plain = text as NSString
-            guard plain.length > 0 else { return }
+            guard plain.length > 0 else { return nil }
             let hit = min(max(0, offset), plain.length - 1)
             let paragraph = plain.paragraphRange(for: NSRange(location: hit, length: 0))
-            let localHit = hit - paragraph.location
             let part = plain.substring(with: paragraph)
-            var selected: NSRange?
+            let localHit = hit - paragraph.location
+            var nearest: NSRange?
             part.enumerateSubstrings(in: part.startIndex..<part.endIndex, options: [.bySentences, .substringNotRequired]) {
                 _, range, enclosingRange, stop in
+                nearest = NSRange(range, in: part)
                 let enclosing = NSRange(enclosingRange, in: part)
-                if NSLocationInRange(localHit, enclosing) {
-                    let sentence = NSRange(range, in: part)
-                    selected = NSRange(location: paragraph.location + sentence.location, length: sentence.length)
-                    stop = true
-                }
+                if NSMaxRange(enclosing) > localHit { stop = true }
             }
-            guard let selected, selected.length > 0, view.becomeFirstResponder() else { return }
-            view.selectedRange = selected
-            textView = view
-            let menu: UIEditMenuInteraction
-            if let native = view.interactions.compactMap({ $0 as? UIEditMenuInteraction }).first {
-                menu = native
-            } else {
-                menu = UIEditMenuInteraction(delegate: self)
-                view.addInteraction(menu)
+            if nearest == nil, let trimmed = part.rangeOfCharacter(from: .whitespacesAndNewlines.inverted),
+               let last = part.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, options: .backwards) {
+                nearest = NSRange(trimmed.lowerBound..<last.upperBound, in: part)
             }
-            menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+            guard let nearest, nearest.length > 0 else { return nil }
+            return NSRange(location: paragraph.location + nearest.location, length: nearest.length)
+        }
+
+        private static func selectedText(in view: UITextView) -> String? {
+            let plain = (view.text ?? "") as NSString
+            let range = view.selectedRange
+            guard range.location != NSNotFound, range.length > 0, NSMaxRange(range) <= plain.length else { return nil }
+            return plain.substring(with: range)
         }
 
         func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                                  suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let view = textView, view.selectedRange.length > 0 else { return nil }
+            guard let textView, Self.selectedText(in: textView) != nil else { return nil }
             return UIMenu(children: [UIAction(title: "复制", image: UIImage(systemName: "document.on.document")) {
-                [weak view] _ in view?.copy(nil)
+                [weak textView] _ in
+                guard let textView, let selection = Self.selectedText(in: textView) else { return }
+                UIPasteboard.general.string = selection
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }])
         }
     }
