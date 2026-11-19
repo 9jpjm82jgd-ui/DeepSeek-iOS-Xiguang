@@ -404,7 +404,9 @@ struct ChatView: View {
                     }
                     .padding(.horizontal, horizontalInset)
                     .padding(.vertical, 12)
+                    .frame(width: viewport.size.width, alignment: .leading)
                 }
+                .clipped()
                 .scrollDismissesKeyboard(.interactively)
                 .coordinateSpace(name: "chatViewport")
                 .simultaneousGesture(DragGesture(minimumDistance: 3).onChanged { value in

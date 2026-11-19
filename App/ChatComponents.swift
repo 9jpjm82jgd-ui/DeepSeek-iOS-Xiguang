@@ -379,9 +379,11 @@ private struct MarkdownReply: View, Equatable {
                                 .textSelection(.enabled)
                                 .padding(11)
                         }
-                        .frame(width: contentWidth)
+                        .defaultScrollAnchor(.leading)
+                        .frame(width: contentWidth, alignment: .leading)
                         .clipped()
                     }
+                    .frame(width: contentWidth, alignment: .leading)
                     .background(Palette.raised, in: RoundedRectangle(cornerRadius: 12))
                     .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.border.opacity(0.6), lineWidth: 0.5) }
                 } else if block.text.contains(where: { !$0.isWhitespace }) {
@@ -407,14 +409,19 @@ private struct FormattedMarkdownBlock: View, Equatable {
             ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                 if let width = section.tableWidth {
                     horizontalMarkdown(section.text, layoutWidth: width)
-                } else if selectable, SentenceText.supports(section.text) {
-                    SentenceText(text: section.text)
-                        .frame(width: contentWidth, alignment: .leading)
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        measuredMarkdown(section.text, width: contentWidth)
-                        horizontalMarkdown(section.text, layoutWidth: contentWidth)
+                } else if SentenceText.supports(section.text) {
+                    if selectable {
+                        SentenceText(text: section.text)
+                            .frame(width: contentWidth, alignment: .leading)
+                    } else {
+                        Text(SentenceText.inlineMarkdown(section.text) ?? AttributedString(section.text))
+                            .font(.body)
+                            .lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(width: contentWidth, alignment: .leading)
                     }
+                } else {
+                    horizontalMarkdown(section.text, layoutWidth: contentWidth)
                 }
             }
         }
@@ -424,19 +431,17 @@ private struct FormattedMarkdownBlock: View, Equatable {
 
     private func horizontalMarkdown(_ markdown: String, layoutWidth: CGFloat) -> some View {
         ScrollView(.horizontal) {
-            measuredMarkdown(markdown, width: layoutWidth)
+            MarkdownWidthLayout(width: layoutWidth) {
+                MarkdownView(markdown)
+                    .markdownFeatures([.links, .footnotes])
+                    .textSelection(.enabled)
+            }
         }
-        .frame(width: contentWidth)
+        .defaultScrollAnchor(.leading)
+        .frame(width: contentWidth, alignment: .leading)
         .clipped()
     }
 
-    private func measuredMarkdown(_ markdown: String, width: CGFloat) -> some View {
-        MarkdownWidthLayout(width: width) {
-            MarkdownView(markdown)
-                .markdownFeatures([.links, .footnotes])
-                .textSelection(.enabled)
-        }
-    }
 
     // Match inline code first so examples containing formula delimiters stay literal.
     private static let mathDelimiters = try? NSRegularExpression(
@@ -496,6 +501,10 @@ private struct SentenceText: UIViewRepresentable {
         specialMarkdown?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) == nil
     }
 
+    static func inlineMarkdown(_ text: String) -> AttributedString? {
+        try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+    }
+
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
         view.backgroundColor = .clear
@@ -540,8 +549,7 @@ private struct SentenceText: UIViewRepresentable {
         let base: [NSAttributedString.Key: Any] = [
             .font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph
         ]
-        guard let markdown = try? AttributedString(markdown: text,
-                                                    options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
+        guard let markdown = inlineMarkdown(text) else {
             return NSAttributedString(string: text, attributes: base)
         }
         let result = NSMutableAttributedString(string: "")
@@ -700,13 +708,15 @@ private enum MarkdownTableSections {
     }
 }
 
-// Measure Markdown after proposing the visible width. The renderer may still report
-// a wider size for a table or an inline link/LaTeX segment that cannot wrap.
+// Keep the viewport proposal for wrapping while reporting the true content
+// extent to the enclosing horizontal scroll view.
 private struct MarkdownWidthLayout: Layout {
     let width: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        subviews.first?.sizeThatFits(ProposedViewSize(width: width, height: nil)) ?? .zero
+        guard let subview = subviews.first else { return .zero }
+        let measured = subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: max(width, measured.width), height: measured.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
