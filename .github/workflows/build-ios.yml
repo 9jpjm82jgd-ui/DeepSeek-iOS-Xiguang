@@ -3,7 +3,7 @@ name: Build unsigned iOS IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, build/work-tools, build/attachment-edit, build/api-balance]
+    branches: [main, build/work-tools, build/attachment-edit, build/api-balance, build/reply-selection]
 
 permissions:
   contents: read

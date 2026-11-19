@@ -126,6 +126,7 @@ struct MessageView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var tableColumnWidth: CGFloat = 104
     @State private var reasoningOpen = true
+    @State private var selectingReply = false
 
     var body: some View {
         if message.isUser {
@@ -173,9 +174,9 @@ struct MessageView: View {
                     .font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
                 if message.hasText {
-                    MarkdownReply(text: message.text, contentWidth: contentWidth, tableColumnWidth: tableColumnWidth)
+                    MarkdownReply(text: message.text, contentWidth: contentWidth, tableColumnWidth: tableColumnWidth,
+                                  selectable: !pending)
                         .equatable()
-                        .contextMenu { libraryActions }
                 }
                 if !message.sources.isEmpty {
                     DisclosureGroup("来源 · \(message.sources.count)") {
@@ -233,6 +234,7 @@ struct MessageView: View {
                             ShareLink(item: message.text) { Image(systemName: "square.and.arrow.up") }
                                 .accessibilityLabel("分享回复")
                             Menu {
+                                Button("选择回复文字", systemImage: "text.viewfinder") { selectingReply = true }
                                 libraryActions
                             } label: {
                                 Image(systemName: message.savedAt == nil ? "ellipsis.circle" : "bookmark.fill")
@@ -252,7 +254,11 @@ struct MessageView: View {
                     .foregroundStyle(Palette.muted)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: contentWidth, alignment: .leading)
+            .clipped()
+            .sheet(isPresented: $selectingReply) {
+                ReplySelectionSheet(text: message.text)
+            }
         }
     }
 
@@ -311,6 +317,7 @@ private struct MarkdownReply: View, Equatable {
     let text: String
     let contentWidth: CGFloat
     let tableColumnWidth: CGFloat
+    let selectable: Bool
 
     private struct Block {
         var language: String?
@@ -339,6 +346,7 @@ private struct MarkdownReply: View, Equatable {
             guard block.language == nil, !block.text.contains("|"),
                   !block.text.contains("[^"), !block.text.contains("$$"),
                   !block.text.contains("~~~"), !block.text.contains("\\[") else { return [block] }
+            if selectable, SentenceText.supports(block.text) { return [block] }
             let paragraphs = block.text.components(separatedBy: "\n\n")
             // Lists and indented continuations need their complete Markdown scope.
             let hasNestedBlocks = block.text.components(separatedBy: "\n").contains { line in
@@ -358,7 +366,7 @@ private struct MarkdownReply: View, Equatable {
                 if let language = block.language {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
-                            Text(language.isEmpty ? "代码" : language)
+                            Text(language.isEmpty ? "代码" : language).lineLimit(1)
                             Spacer()
                             CopyButton(text: block.text, showsLabel: true)
                         }
@@ -371,12 +379,14 @@ private struct MarkdownReply: View, Equatable {
                                 .textSelection(.enabled)
                                 .padding(11)
                         }
+                        .frame(width: contentWidth)
+                        .clipped()
                     }
                     .background(Palette.raised, in: RoundedRectangle(cornerRadius: 12))
                     .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.border.opacity(0.6), lineWidth: 0.5) }
                 } else if block.text.contains(where: { !$0.isWhitespace }) {
                     FormattedMarkdownBlock(text: block.text, contentWidth: contentWidth,
-                                           tableColumnWidth: tableColumnWidth)
+                                           tableColumnWidth: tableColumnWidth, selectable: selectable)
                         .equatable()
                 }
             }
@@ -388,6 +398,7 @@ private struct FormattedMarkdownBlock: View, Equatable {
     let text: String
     let contentWidth: CGFloat
     let tableColumnWidth: CGFloat
+    let selectable: Bool
 
     var body: some View {
         let markdown = Self.normalizedMathDelimiters(in: text)
@@ -395,20 +406,28 @@ private struct FormattedMarkdownBlock: View, Equatable {
         VStack(alignment: .leading, spacing: 11) {
             ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                 if let width = section.tableWidth {
-                    ScrollView(.horizontal) {
-                        measuredMarkdown(section.text, width: width)
-                    }
+                    horizontalMarkdown(section.text, layoutWidth: width)
+                } else if selectable, SentenceText.supports(section.text) {
+                    SentenceText(text: section.text)
+                        .frame(width: contentWidth, alignment: .leading)
                 } else {
                     ViewThatFits(in: .horizontal) {
                         measuredMarkdown(section.text, width: contentWidth)
-                        ScrollView(.horizontal) {
-                            measuredMarkdown(section.text, width: contentWidth)
-                        }
+                        horizontalMarkdown(section.text, layoutWidth: contentWidth)
                     }
                 }
             }
         }
         .frame(width: contentWidth, alignment: .leading)
+        .clipped()
+    }
+
+    private func horizontalMarkdown(_ markdown: String, layoutWidth: CGFloat) -> some View {
+        ScrollView(.horizontal) {
+            measuredMarkdown(markdown, width: layoutWidth)
+        }
+        .frame(width: contentWidth)
+        .clipped()
     }
 
     private func measuredMarkdown(_ markdown: String, width: CGFloat) -> some View {
@@ -441,6 +460,159 @@ private struct FormattedMarkdownBlock: View, Equatable {
             }
         }
         return result as String
+    }
+}
+
+private struct ReplySelectionSheet: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { geometry in
+                ScrollView {
+                    SentenceText(text: text)
+                        .frame(width: max(1, geometry.size.width - 36), alignment: .leading)
+                        .padding(18)
+                }
+            }
+            .navigationTitle("选择回复文字")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { dismiss() } }
+        }
+    }
+}
+
+private struct SentenceText: UIViewRepresentable {
+    let text: String
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    // Keep specialized block rendering for Markdown structures and formulas.
+    private static let specialMarkdown = try? NSRegularExpression(
+        pattern: #"(?m)^(?:[ \t]|#{1,6}(?:[ \t]|$)|>|[-+*][ \t]|[0-9]+[.)][ \t]|[-*_~=]{3,}[ \t]*$)|[\n][ \t]*[=-]{2,}[ \t]*(?:\n|$)|[ \t]{2,}\n|[|$<]|!\[|\[\^|\\[()\[\]]"#
+    )
+
+    static func supports(_ text: String) -> Bool {
+        specialMarkdown?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) == nil
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.backgroundColor = .clear
+        view.isEditable = false
+        view.isSelectable = true
+        view.isScrollEnabled = false
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.textContainer.lineBreakMode = .byWordWrapping
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.selectSentence(_:)))
+        tap.numberOfTapsRequired = 2
+        for gesture in view.gestureRecognizers ?? [] {
+            if let existingTap = gesture as? UITapGestureRecognizer, existingTap.numberOfTapsRequired == 2 {
+                existingTap.require(toFail: tap)
+            }
+        }
+        view.addGestureRecognizer(tap)
+        return view
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        guard context.coordinator.text != text || context.coordinator.typeSize != dynamicTypeSize else { return }
+        context.coordinator.text = text
+        context.coordinator.typeSize = dynamicTypeSize
+        view.attributedText = Self.displayText(text, traits: view.traitCollection)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        return CGSize(width: width, height: ceil(height))
+    }
+
+    private static func displayText(_ text: String, traits: UITraitCollection) -> NSAttributedString {
+        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        paragraph.lineSpacing = 3
+        let base: [NSAttributedString.Key: Any] = [
+            .font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph
+        ]
+        guard let markdown = try? AttributedString(markdown: text,
+                                                    options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
+            return NSAttributedString(string: text, attributes: base)
+        }
+        let result = NSMutableAttributedString(string: "")
+        for run in markdown.runs {
+            var attributes = base
+            let intent = run.inlinePresentationIntent
+            let isCode = intent?.contains(.code) == true
+            let baseFont = isCode ? UIFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular) : font
+            var fontTraits = baseFont.fontDescriptor.symbolicTraits
+            if intent?.contains(.stronglyEmphasized) == true { fontTraits.insert(.traitBold) }
+            if intent?.contains(.emphasized) == true { fontTraits.insert(.traitItalic) }
+            attributes[.font] = baseFont.fontDescriptor.withSymbolicTraits(fontTraits)
+                .map { UIFont(descriptor: $0, size: baseFont.pointSize) } ?? baseFont
+            if intent?.contains(.strikethrough) == true {
+                attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if let link = run.link { attributes[.link] = link }
+            let piece = String(markdown[run.range].characters)
+            result.append(NSAttributedString(string: piece, attributes: attributes))
+        }
+        return result
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIEditMenuInteractionDelegate {
+        var text: String?
+        var typeSize: DynamicTypeSize?
+        private weak var textView: UITextView?
+
+        @objc func selectSentence(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view as? UITextView else { return }
+            let point = gesture.location(in: view)
+            guard let position = view.closestPosition(to: point) else { return }
+            let offset = view.offset(from: view.beginningOfDocument, to: position)
+            let text = view.text ?? ""
+            let plain = text as NSString
+            guard plain.length > 0 else { return }
+            let hit = min(max(0, offset), plain.length - 1)
+            let paragraph = plain.paragraphRange(for: NSRange(location: hit, length: 0))
+            let localHit = hit - paragraph.location
+            let part = plain.substring(with: paragraph)
+            var selected: NSRange?
+            part.enumerateSubstrings(in: part.startIndex..<part.endIndex, options: [.bySentences, .substringNotRequired]) {
+                _, range, enclosingRange, stop in
+                let enclosing = NSRange(enclosingRange, in: part)
+                if NSLocationInRange(localHit, enclosing) {
+                    let sentence = NSRange(range, in: part)
+                    selected = NSRange(location: paragraph.location + sentence.location, length: sentence.length)
+                    stop = true
+                }
+            }
+            guard let selected, selected.length > 0, view.becomeFirstResponder() else { return }
+            view.selectedRange = selected
+            textView = view
+            let menu: UIEditMenuInteraction
+            if let native = view.interactions.compactMap({ $0 as? UIEditMenuInteraction }).first {
+                menu = native
+            } else {
+                menu = UIEditMenuInteraction(delegate: self)
+                view.addInteraction(menu)
+            }
+            menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                                 suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard let view = textView, view.selectedRange.length > 0 else { return nil }
+            return UIMenu(children: [UIAction(title: "复制", image: UIImage(systemName: "document.on.document")) {
+                [weak view] _ in view?.copy(nil)
+            }])
+        }
     }
 }
 
@@ -481,7 +653,7 @@ private enum MarkdownTableSections {
             let header = cells(in: lines[index])
             let divider = cells(in: lines[index + 1])
             let width = CGFloat(header.count) * columnWidth
-            guard width > viewport, !header.isEmpty, header.count == divider.count,
+            guard !header.isEmpty, header.count == divider.count,
                   divider.allSatisfy(isDivider) else {
                 index += 1
                 continue
@@ -489,7 +661,7 @@ private enum MarkdownTableSections {
             appendText(until: index)
             var end = index + 2
             while end < lines.count, !cells(in: lines[end]).isEmpty { end += 1 }
-            sections.append(Section(text: lines[index..<end].joined(separator: "\n"), tableWidth: width))
+            sections.append(Section(text: lines[index..<end].joined(separator: "\n"), tableWidth: max(width, viewport)))
             start = end
             index = end
         }
