@@ -78,7 +78,7 @@ final class ChatStore: ObservableObject {
     private var mayWriteDrafts = true
     private var lastCheckpoint = Date.distantPast
     private var computerTaskOwner: UUID?
-    private var draftKey: String { selected?.uuidString ?? (mode == .chat ? "new" : "new-work") }
+    var draftKey: String { selected?.uuidString ?? (mode == .chat ? "new" : "new-work") }
 
     var activeChat: Conversation? { chats.first { $0.id == selected } }
     var messages: [Message] { activeChat?.messages ?? [] }
@@ -173,7 +173,15 @@ final class ChatStore: ObservableObject {
 
     func backupData() throws -> Data {
         let backup = Backup(format: "xiguang-backup", version: 1, chats: historySnapshot(), drafts: drafts)
-        return try JSONEncoder().encode(backup)
+        let data = try JSONEncoder().encode(backup)
+        try Self.validateBackupSize(data.count)
+        return data
+    }
+
+    private static func validateBackupSize(_ bytes: Int) throws {
+        guard bytes <= 100 * 1024 * 1024 else {
+            throw DeepSeekAPI.Failure(message: "备份超过 100 MiB，无法导入或导出。")
+        }
     }
 
     func restoreBackup(from url: URL) throws {
@@ -182,11 +190,9 @@ final class ChatStore: ObservableObject {
         }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 100 * 1024 * 1024 else {
-            throw DeepSeekAPI.Failure(message: "备份文件超过 100 MiB。")
-        }
-        let data = try Data(contentsOf: url)
-        guard data.count <= 100 * 1024 * 1024 else { throw DeepSeekAPI.Failure(message: "备份文件过大。") }
+        try Self.validateBackupSize(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        try Self.validateBackupSize(data.count)
         let backup = try JSONDecoder().decode(Backup.self, from: data)
         guard backup.format == "xiguang-backup", backup.version == 1,
               Set(backup.chats.map(\.id)).count == backup.chats.count,
@@ -492,7 +498,8 @@ final class ChatStore: ObservableObject {
         for task in responseTasks.values { task.cancel() }
         responseTasks.removeAll()
         for index in chats.indices {
-            guard let partial = generations[chats[index].id]?.reply else { continue }
+            guard var partial = generations[chats[index].id]?.reply else { continue }
+            partial.issue = "生成已中断。"
             chats[index].messages.append(partial)
         }
         generations.removeAll()
@@ -502,9 +509,18 @@ final class ChatStore: ObservableObject {
 
     static let attachmentLimit = 10
 
-    func appendAttachments(_ items: [Attachment], to target: UUID) {
-        guard target == draftID else { return }
-        attachments.append(contentsOf: items.prefix(max(0, Self.attachmentLimit - attachments.count)))
+    func appendAttachments(_ items: [Attachment], to target: String) {
+        if target == draftKey {
+            attachments.append(contentsOf: items.prefix(max(0, Self.attachmentLimit - attachments.count)))
+            persistDrafts()
+            return
+        }
+        let existing = drafts[target]
+        let previous = existing?.attachments ?? []
+        let added = items.prefix(max(0, Self.attachmentLimit - previous.count))
+        drafts[target] = ComposerDraft(text: existing?.text ?? "", attachments: previous + added)
+        draftsDirty = true
+        persistDrafts()
     }
 
     func startRecording() async {

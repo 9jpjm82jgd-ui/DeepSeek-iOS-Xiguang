@@ -542,7 +542,7 @@ struct ChatView: View {
     }
 
     private var attachmentMenu: some View {
-        AttachmentPickerMenu(key: store.key, rich: richLayout, destination: store.draftID,
+        AttachmentPickerMenu(key: store.key, rich: richLayout, destination: store.draftKey,
                              count: store.attachments.count, uploading: $uploadingAttachments,
                              configureKey: showSettings, onError: { store.error = $0 },
                              onUpload: { id, items in store.appendAttachments(items, to: id) })
@@ -876,7 +876,7 @@ private struct EditMessageSheet: View {
                     attachments.removeAll { $0.id == id }
                 }
                 HStack(spacing: 10) {
-                    AttachmentPickerMenu(key: key, rich: rich, destination: original.id,
+                    AttachmentPickerMenu(key: key, rich: rich, destination: original.id.uuidString,
                                          count: attachments.count, uploading: $uploading,
                                          onError: { uploadError = $0 },
                                          onUpload: { _, items in attachments.append(contentsOf: items) })
@@ -944,12 +944,12 @@ private struct AttachmentStrip: View {
 private struct AttachmentPickerMenu: View {
     let key: String
     let rich: Bool
-    let destination: UUID
+    let destination: String
     let count: Int
     @Binding var uploading: Bool
     var configureKey: (() -> Void)? = nil
     let onError: (String) -> Void
-    let onUpload: (UUID, [Attachment]) -> Void
+    let onUpload: (String, [Attachment]) -> Void
     @State private var photos: [PhotosPickerItem] = []
     @State private var photoPicker = false
     @State private var filePicker = false

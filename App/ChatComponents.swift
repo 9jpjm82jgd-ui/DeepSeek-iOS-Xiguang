@@ -127,6 +127,7 @@ struct MessageView: View {
     @ScaledMetric(relativeTo: .body) private var tableColumnWidth: CGFloat = 104
     @State private var reasoningOpen = true
     @State private var selectingReply = false
+    @State private var selectedPassage: String?
 
     var body: some View {
         if message.isUser {
@@ -175,7 +176,7 @@ struct MessageView: View {
                 }
                 if message.hasText {
                     MarkdownReply(text: message.text, contentWidth: contentWidth, tableColumnWidth: tableColumnWidth,
-                                  selectable: !pending, onSelect: { selectingReply = true })
+                                  selectable: !pending, onSelect: { passage in selectedPassage = passage; selectingReply = true })
                         .equatable()
                 }
                 if !message.sources.isEmpty {
@@ -221,7 +222,7 @@ struct MessageView: View {
                     HStack(spacing: 17) {
                         if message.hasText {
                             CopyButton(text: message.text)
-                            Button { selectingReply = true } label: {
+                            Button { selectedPassage = nil; selectingReply = true } label: {
                                 Image(systemName: "text.viewfinder").frame(width: 19)
                             }
                             .accessibilityLabel("选择回复文字")
@@ -260,7 +261,7 @@ struct MessageView: View {
             .frame(width: contentWidth, alignment: .leading)
             .clipped()
             .sheet(isPresented: $selectingReply) {
-                ReplySelectionSheet(text: message.text)
+                ReplySelectionSheet(text: selectedPassage ?? message.text, preselect: selectedPassage != nil)
             }
         }
     }
@@ -321,7 +322,7 @@ private struct MarkdownReply: View, Equatable {
     let contentWidth: CGFloat
     let tableColumnWidth: CGFloat
     let selectable: Bool
-    let onSelect: () -> Void
+    let onSelect: (String) -> Void
 
     static func == (lhs: MarkdownReply, rhs: MarkdownReply) -> Bool {
         lhs.text == rhs.text && lhs.contentWidth == rhs.contentWidth
@@ -411,7 +412,7 @@ private struct FormattedMarkdownBlock: View, Equatable {
     let contentWidth: CGFloat
     let tableColumnWidth: CGFloat
     let selectable: Bool
-    let onSelect: () -> Void
+    let onSelect: (String) -> Void
 
     static func == (lhs: FormattedMarkdownBlock, rhs: FormattedMarkdownBlock) -> Bool {
         lhs.text == rhs.text && lhs.contentWidth == rhs.contentWidth
@@ -424,7 +425,11 @@ private struct FormattedMarkdownBlock: View, Equatable {
         VStack(alignment: .leading, spacing: 11) {
             ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                 if let width = section.tableWidth {
-                    horizontalMarkdown(section.text, layoutWidth: width)
+                    if selectable {
+                        selectableTable(section.text)
+                    } else {
+                        horizontalMarkdown(section.text, layoutWidth: width)
+                    }
                 } else if SentenceText.supports(section.text) {
                     if selectable {
                         SentenceText(text: section.text)
@@ -437,12 +442,62 @@ private struct FormattedMarkdownBlock: View, Equatable {
                             .frame(width: contentWidth, alignment: .leading)
                     }
                 } else {
-                    horizontalMarkdown(section.text, layoutWidth: contentWidth)
+                    if selectable {
+                        ForEach(Array(Self.passages(section.text).enumerated()), id: \.offset) { _, passage in
+                            horizontalMarkdown(passage, layoutWidth: contentWidth)
+                        }
+                    } else {
+                        horizontalMarkdown(section.text, layoutWidth: contentWidth)
+                    }
                 }
             }
         }
         .frame(width: contentWidth, alignment: .leading)
         .clipped()
+    }
+
+    // Keep display math and multi-line paragraphs together. A list item has its own tap target.
+    private static func passages(_ markdown: String) -> [String] {
+        var result: [String] = []
+        var lines: [String] = []
+        var inFormula = false
+        func flush() {
+            if !lines.isEmpty { result.append(lines.joined(separator: "\n")); lines.removeAll() }
+        }
+        for line in markdown.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !inFormula {
+                if trimmed.isEmpty { flush(); continue }
+                if trimmed.hasPrefix("$$") || trimmed.range(of: #"^(?:[-+*]|[0-9]+[.)]|#{1,6})\s"#, options: .regularExpression) != nil { flush() }
+            }
+            lines.append(line)
+            if trimmed.components(separatedBy: "$$").count.isMultiple(of: 2) { inFormula.toggle() }
+            if !inFormula, trimmed.contains("$$") { flush() }
+        }
+        flush()
+        return result
+    }
+
+    private func selectableTable(_ markdown: String) -> some View {
+        let rows = markdown.components(separatedBy: "\n").enumerated().filter { $0.offset != 1 }
+        return ScrollView(.horizontal) {
+            Grid(horizontalSpacing: 0, verticalSpacing: 0) {
+                ForEach(rows, id: \.offset) { index, row in
+                    GridRow {
+                        ForEach(Array(MarkdownTableSections.cells(in: row).enumerated()), id: \.offset) { _, cell in
+                            MarkdownView(cell)
+                                .padding(8)
+                                .frame(width: tableColumnWidth, alignment: .leading)
+                                .background(index == 0 ? Palette.raised : Color.clear)
+                                .overlay { Rectangle().strokeBorder(Palette.border, lineWidth: 0.5) }
+                                .contentShape(Rectangle())
+                                .simultaneousGesture(TapGesture(count: 2).onEnded { onSelect(cell) })
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: contentWidth, alignment: .leading)
     }
 
     private func horizontalMarkdown(_ markdown: String, layoutWidth: CGFloat) -> some View {
@@ -456,7 +511,7 @@ private struct FormattedMarkdownBlock: View, Equatable {
         .defaultScrollAnchor(.leading)
         .frame(width: contentWidth, alignment: .leading)
         .clipped()
-        .simultaneousGesture(TapGesture(count: 2).onEnded { _ in onSelect() }, including: selectable ? .all : .none)
+        .simultaneousGesture(TapGesture(count: 2).onEnded { _ in onSelect(markdown) }, including: selectable ? .all : .none)
     }
 
 
@@ -487,6 +542,7 @@ private struct FormattedMarkdownBlock: View, Equatable {
 
 private struct ReplySelectionSheet: View {
     let text: String
+    let preselect: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var selection = ""
     @State private var copied = false
@@ -501,7 +557,7 @@ private struct ReplySelectionSheet: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
                 Divider()
-                SentenceText(text: text, scrolls: true) { value in
+                SentenceText(text: text, scrolls: true, preselect: preselect) { value in
                     selection = value
                     copied = false
                 }
@@ -530,6 +586,7 @@ private struct ReplySelectionSheet: View {
 private struct SentenceText: UIViewRepresentable {
     let text: String
     var scrolls = false
+    var preselect = false
     var onSelectionChanged: ((String) -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -572,12 +629,22 @@ private struct SentenceText: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onSelectionChanged = onSelectionChanged
         guard coordinator.text != text || coordinator.typeSize != dynamicTypeSize else { return }
+        let firstDisplay = coordinator.text == nil
         coordinator.text = text
         coordinator.typeSize = dynamicTypeSize
         let oldRange = view.selectedRange
         let previouslyDisplayed = view.text
         view.attributedText = Self.displayText(text, traits: view.traitCollection)
-        if view.text == previouslyDisplayed, oldRange.location != NSNotFound {
+        if preselect, firstDisplay {
+            let range = NSRange(location: 0, length: view.attributedText.length)
+            view.selectedRange = range
+            coordinator.textViewDidChangeSelection(view)
+            DispatchQueue.main.async { [weak view] in
+                guard let view, view.window != nil else { return }
+                view.becomeFirstResponder()
+                view.selectedRange = range
+            }
+        } else if view.text == previouslyDisplayed, oldRange.location != NSNotFound {
             view.selectedRange = oldRange
         }
     }
@@ -772,7 +839,7 @@ private enum MarkdownTableSections {
         return !marks.isEmpty && marks.allSatisfy { $0 == "-" }
     }
 
-    private static func cells(in line: String) -> [String] {
+    static func cells(in line: String) -> [String] {
         guard line.contains("|"), !line.hasPrefix("    "), !line.hasPrefix("\t") else { return [] }
         let row = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = row.first, first != ">", first != "#", first != "`", first != "~" else { return [] }

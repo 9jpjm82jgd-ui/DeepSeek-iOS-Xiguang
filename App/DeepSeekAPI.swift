@@ -368,7 +368,9 @@ struct DeepSeekAPI: Sendable {
             remaining.removeFirst(end)
         }
         if let memo {
-            remaining.insert(Message(isUser: true, text: "【较早对话摘要，仅作背景，可能有遗漏】\n" + memo), at: 0)
+            var retained = Set(remaining.flatMap { $0.attachments.map(\.remoteID) })
+            let archivedFiles = messages.prefix(messages.count - remaining.count).flatMap(\.attachments).filter { retained.insert($0.remoteID).inserted }
+            remaining.insert(Message(isUser: true, text: "【较早对话摘要，仅作背景，可能有遗漏】\n" + memo, attachments: archivedFiles), at: 0)
             remaining.insert(Message(isUser: false, text: "我会结合较早对话摘要与后续原文回答，以最新用户要求为准。"), at: 1)
         }
         return PreparedContext(messages: remaining, summary: memo, through: last)
