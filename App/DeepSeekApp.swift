@@ -800,11 +800,12 @@ private struct ReasoningPicker: View {
 
     private var color: Color { selection.isPeakUltra ? .purple : Palette.blue }
 
-    private var sliderPosition: Binding<Double> {
-        Binding(get: { Double(position) }, set: { value in
-            let index = Int(value.rounded())
+    private var reasoningSlider: some View {
+        ReasoningSlider(position: position, count: levels.count, tint: color,
+                        valueLabel: enabled ? selection.label : "关闭") { index in
+            // Selecting the final stop again should preserve an active Ultra Smart mode.
             if index != position || !enabled { select(levels[index]) }
-        })
+        }
     }
 
     private var symbol: String {
@@ -871,10 +872,7 @@ private struct ReasoningPicker: View {
                 .frame(minHeight: 44)
 
                 VStack(spacing: 4) {
-                    Slider(value: sliderPosition, in: 0...Double(levels.count - 1), step: 1)
-                        .tint(color)
-                        .accessibilityLabel("推理等级")
-                        .accessibilityValue(enabled ? selection.label : "关闭")
+                    reasoningSlider
 
                     HStack(spacing: 0) {
                         ForEach(Array(levels.enumerated()), id: \.element) { index, level in
@@ -899,6 +897,79 @@ private struct ReasoningPicker: View {
         }
         .background(Palette.page)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: selection)
+    }
+}
+
+private struct ReasoningSlider: View {
+    let position: Int
+    let count: Int
+    let tint: Color
+    let valueLabel: String
+    let select: (Int) -> Void
+
+    @GestureState private var dragProgress: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    private var lastStop: Int { count - 1 }
+    private var progress: CGFloat { dragProgress ?? CGFloat(position) / CGFloat(lastStop) }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let inset = max(14, geometry.size.width / (2 * CGFloat(count)))
+            let width = max(1, geometry.size.width - 2 * inset)
+            let centerY = geometry.size.height / 2
+            let rtl = layoutDirection == .rightToLeft
+            let thumbX = inset + width * (rtl ? 1 - progress : progress)
+            let startX = rtl ? inset + width : inset
+
+            ZStack {
+                Capsule()
+                    .fill(Palette.muted.opacity(0.22))
+                    .frame(width: width, height: 6)
+                    .position(x: inset + width / 2, y: centerY)
+                Capsule()
+                    .fill(tint)
+                    .frame(width: width * progress, height: 6)
+                    .position(x: (startX + thumbX) / 2, y: centerY)
+                Circle()
+                    .fill(Color(uiColor: .systemBackground))
+                    .overlay { Circle().strokeBorder(tint, lineWidth: 2) }
+                    .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+                    .frame(width: 27, height: 27)
+                    .position(x: thumbX, y: centerY)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .contentShape(Rectangle())
+            .animation(reduceMotion || dragProgress != nil ? nil : .easeOut(duration: 0.16), value: progress)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($dragProgress) { drag, current, transaction in
+                        transaction.disablesAnimations = true
+                        current = fraction(at: drag.location.x, inset: inset, width: width, rightToLeft: rtl)
+                    }
+                    .onEnded { drag in
+                        let released = fraction(at: drag.location.x, inset: inset, width: width, rightToLeft: rtl)
+                        select(Int((released * CGFloat(lastStop)).rounded()))
+                    }
+            )
+        }
+        .frame(height: 44)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("推理等级")
+        .accessibilityValue(valueLabel)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: select(min(lastStop, position + 1))
+            case .decrement: select(max(0, position - 1))
+            @unknown default: break
+            }
+        }
+    }
+
+    private func fraction(at x: CGFloat, inset: CGFloat, width: CGFloat, rightToLeft: Bool) -> CGFloat {
+        let fraction = min(1, max(0, (x - inset) / width))
+        return rightToLeft ? 1 - fraction : fraction
     }
 }
 
