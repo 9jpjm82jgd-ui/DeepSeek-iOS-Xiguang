@@ -915,7 +915,7 @@ private struct ReasoningSlider: View {
     private var lastStop: Int { count - 1 }
     private var stopProgress: CGFloat { CGFloat(position) / CGFloat(lastStop) }
     private var progress: CGFloat { dragProgress ?? stopProgress }
-    private var snapAnimation: Animation? { reduceMotion ? nil : .spring(duration: 0.24, bounce: 0) }
+    private var snapAnimation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.12) }
 
     var body: some View {
         GeometryReader { geometry in
@@ -941,7 +941,6 @@ private struct ReasoningSlider: View {
                     .overlay { Circle().strokeBorder(tint, lineWidth: 2) }
                     .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
                     .frame(width: 27, height: 27)
-                    .scaleEffect(isTracking && !reduceMotion ? 1.12 : 1)
                     .position(x: thumbX, y: centerY)
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
