@@ -846,6 +846,7 @@ private struct ReasoningPicker: View {
                 }
                 .foregroundStyle(color)
                 .frame(height: 70)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: selection)
                 .accessibilityHidden(true)
 
                 HStack(spacing: 10) {
@@ -896,7 +897,6 @@ private struct ReasoningPicker: View {
             .padding(.vertical, 24)
         }
         .background(Palette.page)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: selection)
     }
 }
 
@@ -907,12 +907,15 @@ private struct ReasoningSlider: View {
     let valueLabel: String
     let select: (Int) -> Void
 
-    @GestureState private var dragProgress: CGFloat?
+    @GestureState private var isTracking = false
+    @State private var dragProgress: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
 
     private var lastStop: Int { count - 1 }
-    private var progress: CGFloat { dragProgress ?? CGFloat(position) / CGFloat(lastStop) }
+    private var stopProgress: CGFloat { CGFloat(position) / CGFloat(lastStop) }
+    private var progress: CGFloat { dragProgress ?? stopProgress }
+    private var snapAnimation: Animation? { reduceMotion ? nil : .spring(duration: 0.24, bounce: 0) }
 
     var body: some View {
         GeometryReader { geometry in
@@ -922,6 +925,7 @@ private struct ReasoningSlider: View {
             let rtl = layoutDirection == .rightToLeft
             let thumbX = inset + width * (rtl ? 1 - progress : progress)
             let startX = rtl ? inset + width : inset
+            let stopX = inset + width * (rtl ? 1 - stopProgress : stopProgress)
 
             ZStack {
                 Capsule()
@@ -937,24 +941,37 @@ private struct ReasoningSlider: View {
                     .overlay { Circle().strokeBorder(tint, lineWidth: 2) }
                     .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
                     .frame(width: 27, height: 27)
+                    .scaleEffect(isTracking && !reduceMotion ? 1.12 : 1)
                     .position(x: thumbX, y: centerY)
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .contentShape(Rectangle())
-            .animation(reduceMotion || dragProgress != nil ? nil : .easeOut(duration: 0.16), value: progress)
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .updating($dragProgress) { drag, current, transaction in
+                    .updating($isTracking) { _, tracking, _ in tracking = true }
+                    .onChanged { drag in
+                        var transaction = Transaction(animation: nil)
                         transaction.disablesAnimations = true
-                        current = fraction(at: drag.location.x, inset: inset, width: width, rightToLeft: rtl)
+                        withTransaction(transaction) {
+                            dragProgress = fraction(for: drag, stopX: stopX, inset: inset, width: width, rightToLeft: rtl)
+                        }
                     }
                     .onEnded { drag in
-                        let released = fraction(at: drag.location.x, inset: inset, width: width, rightToLeft: rtl)
-                        select(Int((released * CGFloat(lastStop)).rounded()))
+                        let released = fraction(for: drag, stopX: stopX, inset: inset, width: width, rightToLeft: rtl)
+                        withAnimation(snapAnimation) {
+                            select(Int((released * CGFloat(lastStop)).rounded()))
+                            dragProgress = nil
+                        }
                     }
             )
         }
         .frame(height: 44)
+        .onChange(of: isTracking) { _, tracking in
+            // An interrupted gesture returns to the last committed stop.
+            if !tracking, dragProgress != nil {
+                withAnimation(snapAnimation) { dragProgress = nil }
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("推理等级")
         .accessibilityValue(valueLabel)
@@ -967,7 +984,11 @@ private struct ReasoningSlider: View {
         }
     }
 
-    private func fraction(at x: CGFloat, inset: CGFloat, width: CGFloat, rightToLeft: Bool) -> CGFloat {
+    private func fraction(for drag: DragGesture.Value, stopX: CGFloat, inset: CGFloat,
+                          width: CGFloat, rightToLeft: Bool) -> CGFloat {
+        // Grabbing the thumb off-center should not jump to the finger.
+        let grabbedThumb = abs(drag.startLocation.x - stopX) <= 22
+        let x = grabbedThumb ? stopX + drag.translation.width : drag.location.x
         let fraction = min(1, max(0, (x - inset) / width))
         return rightToLeft ? 1 - fraction : fraction
     }
