@@ -4,7 +4,7 @@ import Security
 enum SessionMode: String, Codable, CaseIterable {
     case chat, work
     var title: String { self == .chat ? "聊天" : "工作" }
-    var efforts: [ThinkingEffort] { self == .chat ? [.low, .high, .max] : ThinkingEffort.allCases }
+    var efforts: [ThinkingEffort] { self == .chat ? [.low, .high, .max] : ThinkingEffort.allCases.filter { $0 != .ultraSmart } }
     func allowed(_ effort: ThinkingEffort?) -> ThinkingEffort? {
         guard let effort else { return nil }
         return self == .chat && effort.isUltra ? .max : effort
@@ -37,7 +37,7 @@ enum ThinkingEffort: String, CaseIterable, Hashable, Sendable {
 
     var isUltra: Bool { fixedRequestCount.map { $0 > 1 } ?? true }
     var label: String {
-        if self == .ultraXMax { return "Ultra X Max" }
+        if self == .ultraXMax { return "Ultra XMax" }
         guard let requestCount = fixedRequestCount else { return "Ultra Smart" }
         return isUltra ? "Ultra X\(requestCount)" : rawValue.capitalized
     }

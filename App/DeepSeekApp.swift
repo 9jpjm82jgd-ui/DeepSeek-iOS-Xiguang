@@ -53,6 +53,7 @@ struct ChatView: View {
     @State private var transcriptRevision = UUID()
     @State private var holding = false
     @State private var uploadingAttachments = false
+    @State private var showEffortPicker = false
     @State private var plugins = false
     @State private var pluginStatus: String?
     @State private var checkingPlugin = false
@@ -508,31 +509,31 @@ struct ChatView: View {
     }
 
     private var effortMenu: some View {
-        Menu {
-            ForEach(store.mode.efforts, id: \.self) { effort in
-                Button {
-                    if thinkingEffort != effort || !thinking {
-                        thinkingEffort = effort
-                        thinking = true
-                        UISelectionFeedbackGenerator().selectionChanged()
-                    }
-                } label: {
-                    if activeEffort == effort {
-                        Label(effort.label, systemImage: "checkmark")
-                    } else {
-                        Text(effort.label)
-                    }
-                }
-            }
+        Button {
+            inputFocused = false
+            showEffortPicker = true
         } label: {
             Image(systemName: "chevron.down")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(thinking ? Palette.blue : Palette.muted)
+                .foregroundStyle(activeEffort?.isPeakUltra == true ? Color.purple : (thinking ? Palette.blue : Palette.muted))
                 .frame(width: 25, height: 32)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("思考强度")
+        .buttonStyle(.plain)
+        .accessibilityLabel("推理等级")
         .accessibilityValue(activeEffort?.label ?? "关闭")
+        .sheet(isPresented: $showEffortPicker) {
+            ReasoningPicker(levels: store.mode.efforts, selection: store.mode.allowed(thinkingEffort) ?? .high,
+                            enabled: thinking) { effort in
+                if thinkingEffort != effort || !thinking {
+                    thinkingEffort = effort
+                    thinking = true
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
     }
 
     private var attachmentStrip: some View {
@@ -778,6 +779,127 @@ struct ChatView: View {
     }
 
 
+}
+
+private extension ThinkingEffort {
+    var isPeakUltra: Bool { self == .ultraXMax || self == .ultraSmart }
+}
+
+private struct ReasoningPicker: View {
+    let levels: [ThinkingEffort]
+    let selection: ThinkingEffort
+    let enabled: Bool
+    let select: (ThinkingEffort) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var position: Int {
+        levels.firstIndex(of: selection == .ultraSmart ? .ultraXMax : selection) ?? 0
+    }
+
+    private var color: Color { selection.isPeakUltra ? .purple : Palette.blue }
+
+    private var sliderPosition: Binding<Double> {
+        Binding(get: { Double(position) }, set: { value in
+            let index = Int(value.rounded())
+            if index != position || !enabled { select(levels[index]) }
+        })
+    }
+
+    private var symbol: String {
+        switch selection {
+        case .low, .high, .max: return "gauge.with.dots.needle.50percent"
+        case .ultraX5, .ultraX10: return "bolt.fill"
+        case .ultraX20: return "sparkles"
+        case .ultraXMax: return "sparkle"
+        case .ultraSmart: return "wand.and.stars"
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                HStack {
+                    Text("推理等级").font(.headline)
+                    Spacer()
+                    Button("完成") { dismiss() }
+                }
+
+                ZStack {
+                    if selection.isPeakUltra {
+                        Circle()
+                            .fill(RadialGradient(colors: [color.opacity(0.30), .clear],
+                                                 center: .center, startRadius: 4, endRadius: 44))
+                            .frame(width: 88, height: 88)
+                        Image(systemName: "sparkle")
+                            .font(.system(size: 11))
+                            .offset(x: -32, y: -12)
+                        Image(systemName: "sparkle")
+                            .font(.system(size: 15))
+                            .offset(x: 30, y: 16)
+                    }
+                    Image(systemName: symbol)
+                        .font(.system(size: 30, weight: .medium))
+                        .symbolEffect(.bounce, value: reduceMotion || !selection.isUltra ? nil : selection)
+                }
+                .foregroundStyle(color)
+                .frame(height: 70)
+                .accessibilityHidden(true)
+
+                HStack(spacing: 10) {
+                    Text(enabled ? selection.label : "深度思考已关闭")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(color)
+                        .accessibilityAddTraits(.isHeader)
+                    if levels[position] == .ultraXMax {
+                        Button {
+                            select(enabled && selection == .ultraSmart ? .ultraXMax : .ultraSmart)
+                        } label: {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(enabled && selection == .ultraSmart ? Color.white : color)
+                                .frame(width: 44, height: 44)
+                                .background(enabled && selection == .ultraSmart ? color : color.opacity(0.13), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Ultra Smart")
+                        .accessibilityValue(enabled && selection == .ultraSmart ? "开启" : "关闭")
+                        .accessibilityHint("双击切换 Ultra Smart 和 Ultra XMax")
+                    }
+                }
+                .frame(minHeight: 44)
+
+                VStack(spacing: 4) {
+                    Slider(value: sliderPosition, in: 0...Double(levels.count - 1), step: 1)
+                        .tint(color)
+                        .accessibilityLabel("推理等级")
+                        .accessibilityValue(enabled ? selection.label : "关闭")
+
+                    HStack(spacing: 0) {
+                        ForEach(Array(levels.enumerated()), id: \.element) { index, level in
+                            Button { select(level) } label: {
+                                Text(level.label.replacingOccurrences(of: "Ultra ", with: ""))
+                                    .font(.caption.weight(index == position && enabled ? .bold : .medium))
+                                    .foregroundStyle(index == position && enabled ? color : Palette.muted)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(level.label)
+                            .accessibilityAddTraits(index == position && enabled ? .isSelected : [])
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 24)
+        }
+        .background(Palette.page)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: selection)
+    }
 }
 
 private struct FavoritesPage: View {
