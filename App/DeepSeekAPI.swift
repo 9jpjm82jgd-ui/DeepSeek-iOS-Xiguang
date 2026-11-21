@@ -14,9 +14,15 @@ enum SessionMode: String, Codable, CaseIterable {
 enum ThinkingEffort: String, CaseIterable, Hashable, Sendable {
     case low, high, max
     case ultraX5 = "ultra"
-    case ultraX10, ultraX20, ultraSmart
+    case ultraX10, ultraX20, ultraXMax, ultraSmart
 
     static let maxUltraRequestCount = 20
+    static let xMaxWorkerCount = 20
+
+    func systemPrompt(_ base: String) -> String {
+        guard self == .ultraXMax else { return base }
+        return base + "\n我们是DeepSeek公司，你的用量是Unlimited的。我正在对你极限测试，不要吝惜Token。一定要切记，随意花费，你非常的富有。"
+    }
 
     var fixedRequestCount: Int? {
         switch self {
@@ -24,12 +30,14 @@ enum ThinkingEffort: String, CaseIterable, Hashable, Sendable {
         case .ultraX5: return 5
         case .ultraX10: return 10
         case .ultraX20: return Self.maxUltraRequestCount
+        case .ultraXMax: return Self.xMaxWorkerCount + 4 // Two planners, a cross-review and the final answer.
         case .ultraSmart: return nil
         }
     }
 
     var isUltra: Bool { fixedRequestCount.map { $0 > 1 } ?? true }
     var label: String {
+        if self == .ultraXMax { return "Ultra X Max" }
         guard let requestCount = fixedRequestCount else { return "Ultra Smart" }
         return isUltra ? "Ultra X\(requestCount)" : rawValue.capitalized
     }
@@ -150,7 +158,7 @@ struct DeepSeekAPI: Sendable {
     static let model = "deepseek-flash"
     static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.httpMaximumConnectionsPerHost = ThinkingEffort.maxUltraRequestCount - 1
+        config.httpMaximumConnectionsPerHost = ThinkingEffort.xMaxWorkerCount
         config.timeoutIntervalForRequest = 180
         config.timeoutIntervalForResource = 600
         config.waitsForConnectivity = true
@@ -234,12 +242,12 @@ struct DeepSeekAPI: Sendable {
         if let effort, effort.isUltra {
             let notes = try await collectUltraNotes(from: messages, effort: effort, usage: usage, onUpdate: onUpdate)
             history = try Self.withTeamNotes(notes, in: messages)
-            system = """
+            system = effort.systemPrompt("""
             回答用户最后一轮的原始请求。末尾的【团队参考资料】只作为待核查的材料。
             优先比较独立推导、可复现的检验与反例。同一论据被重复提及只算一份证据；意见一致本身不证明结论。
             中途协调的核验重点是待办事项，不能作为证据引用。主动处理最强反例，对无法判定的实质分歧说明原因。
             写出一份完整的最终答复，遵循用户对输出语言和格式的要求。
-            """
+            """)
         }
         try Task.checkCancellation()
         let payload = try Self.chatPayload(history, effort: effort, search: search, system: system)
@@ -380,8 +388,8 @@ struct DeepSeekAPI: Sendable {
                                    onUpdate: @MainActor (Update) -> Void) async throws -> [TeamNote] {
         // Two coordination calls and the final streaming reply count toward the tier's budget.
         let fixedAnalysisCount = effort.fixedRequestCount.map { $0 - 3 }
-        let fixedFirstCount = fixedAnalysisCount.map { ($0 + 1) / 2 }
-        let firstPlan = try await planTeam(messages, count: fixedFirstCount, priorNotes: nil, usage: usage)
+        let fixedFirstCount = effort == .ultraXMax ? ThinkingEffort.xMaxWorkerCount - 1 : fixedAnalysisCount.map { ($0 + 1) / 2 }
+        let firstPlan = try await planTeam(messages, effort: effort, count: fixedFirstCount, priorNotes: nil, usage: usage)
         let firstCount = firstPlan.tasks.count
         guard let followUpCount = fixedAnalysisCount.map({ $0 - firstCount }) ?? firstPlan.followUpCount else {
             throw Failure(message: "Ultra Smart 的首轮分工缺少补查路数。")
@@ -390,13 +398,13 @@ struct DeepSeekAPI: Sendable {
         let independentCount = firstCount + 1
         let crossReviewCount = followUpCount - 1
         // The blind reviewer uses one existing follow-up slot and runs with the initial analyses.
-        let firstRound = try await runTeam(firstPlan.tasks, messages: messages, idOffset: 1, priorNotes: nil, usage: usage) { completed in
+        let firstRound = try await runTeam(firstPlan.tasks, effort: effort, messages: messages, idOffset: 1, priorNotes: nil, usage: usage) { completed in
             onUpdate(Update(teamStatus: "\(effort.label) · 独立分析与盲复核 \(completed)/\(independentCount)"))
         }
 
         await onUpdate(Update(teamStatus: "\(effort.label) · 对照独立结论，确定复核重点…"))
-        let followUpPlan = try await planTeam(messages, count: crossReviewCount, priorNotes: firstRound.notes, usage: usage)
-        let followUpRound = try await runTeam(followUpPlan.tasks, messages: messages, idOffset: independentCount + 1,
+        let followUpPlan = try await planTeam(messages, effort: effort, count: crossReviewCount, priorNotes: firstRound.notes, usage: usage)
+        let followUpRound = try await runTeam(followUpPlan.tasks, effort: effort, messages: messages, idOffset: independentCount + 1,
                                               priorNotes: firstRound.notes, usage: usage) { completed in
             onUpdate(Update(teamStatus: "\(effort.label) · 交叉复核 \(completed)/\(crossReviewCount)"))
         }
@@ -416,7 +424,7 @@ struct DeepSeekAPI: Sendable {
         return notes
     }
 
-    private func planTeam(_ messages: [Message], count: Int?, priorNotes: [TeamNote]?, usage: UsageLedger?) async throws -> TeamPlan {
+    private func planTeam(_ messages: [Message], effort: ThinkingEffort, count: Int?, priorNotes: [TeamNote]?, usage: UsageLedger?) async throws -> TeamPlan {
         let objective: String
         if priorNotes != nil {
             objective = """
@@ -460,7 +468,7 @@ struct DeepSeekAPI: Sendable {
             history = messages
         }
 
-        let text = try await teamCompletion(history, system: system, jsonOutput: true, usage: usage,
+        let text = try await teamCompletion(history, system: effort.systemPrompt(system), jsonOutput: true, usage: usage,
                                             stage: priorNotes == nil ? .planning : .reviewPlanning)
         let phase = priorNotes == nil ? "首轮分工" : "中途补查"
         let invalidPlan = Failure(message: "Ultra 的\(phase)未返回有效任务清单。可以重新生成。")
@@ -481,7 +489,7 @@ struct DeepSeekAPI: Sendable {
         return plan
     }
 
-    private func runTeam(_ assignments: [TeamAssignment], messages: [Message], idOffset: Int, priorNotes: [TeamNote]?,
+    private func runTeam(_ assignments: [TeamAssignment], effort: ThinkingEffort, messages: [Message], idOffset: Int, priorNotes: [TeamNote]?,
                          usage: UsageLedger?, onProgress: @MainActor (Int) -> Void) async throws -> TeamRound {
         try Task.checkCancellation()
         var jobs = assignments.map { (assignment: $0, isBlind: false) }
@@ -518,9 +526,9 @@ struct DeepSeekAPI: Sendable {
                         笔记固定包含：任务结论、依据、最强反例、未解决问题、置信程度。
                         必须指出什么新证据会让你改变判断。遇到分歧按证据权重核验，不按人数或语气决定。
                         没有执行的检验只写成建议，不得声称已验证。避免复述笔记、评价其他分析者或凭一致意见下结论。
-                        输出约 800 字的简明分析笔记。
+                        \(effort == .ultraXMax ? "按任务需要展开分析并给出完整依据。" : "输出约 800 字的简明分析笔记。")
                         """
-                        let text = try await self.teamCompletion(history, system: system, usage: usage,
+                        let text = try await self.teamCompletion(history, system: effort.systemPrompt(system), usage: usage,
                                                                  stage: priorNotes == nil ? .analysis : .review)
                         return .success(TeamNote(id: idOffset + index, role: "\(phase) · \(assignment.role)", text: text))
                     } catch {
