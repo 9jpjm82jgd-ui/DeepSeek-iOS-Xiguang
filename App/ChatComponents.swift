@@ -198,13 +198,14 @@ struct MessageView: View {
                     }
                     .font(.system(size: 13))
                 }
+                if message.superseded == true { Text("历史回答").font(.caption).foregroundStyle(.secondary) }
                 if let issue = message.issue {
                     Text(issue).font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
                 if !pending, let notice = message.teamNotice {
                     Text(notice).font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
-                if !pending, let usage = message.turnUsage, !usage.isEmpty {
+                if let usage = message.turnUsage, !usage.isEmpty {
                     let rows = Array(usage.values)
                     let input = rows.reduce(0) { $0 + $1.input }
                     let output = rows.reduce(0) { $0 + $1.output }
@@ -238,7 +239,7 @@ struct MessageView: View {
                                     }
                                 }
                             }
-                            Text("人民币估算；按请求返回时段及官方 2026-12-16 Flash 费率，节假日和缺失缓存数据用区间表示。不含独立附件解析、语音等费用，以 API 账单为准。")
+                            Text("人民币估算；按本轮覆盖时段和当时设置的费率，节假日和缺失缓存数据用区间表示。不含独立附件解析、语音等费用，以 API 账单为准。")
                                 .foregroundStyle(Palette.muted)
                             Link("官方价格表", destination: URL(string: "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/")!)
                         }
@@ -432,3 +433,4 @@ private struct MarkdownWidthLayout: Layout {
                               proposal: ProposedViewSize(width: width, height: nil))
     }
 }
+

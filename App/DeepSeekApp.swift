@@ -123,6 +123,7 @@ struct ChatView: View {
         .photosPicker(isPresented: $photoPicker, selection: $photo, matching: .images)
         .onChange(of: photo) { _, item in
             guard let item else { return }
+            let destination = store.draftID
             photoLoading = true
             Task {
                 defer { photo = nil; photoLoading = false }
@@ -131,14 +132,14 @@ struct ChatView: View {
                           let image = UIImage(data: data) else {
                         throw DeepSeekAPI.Failure(message: "无法打开所选照片。")
                     }
-                    await uploadPhoto(image)
+                    await uploadPhoto(image, destination: destination)
                 } catch { store.error = error.localizedDescription }
             }
         }
         .fullScreenCover(isPresented: $camera) {
             CameraPicker { image in
                 camera = false
-                if let image { Task { await uploadPhoto(image) } }
+                if let image { let destination = store.draftID; Task { await uploadPhoto(image, destination: destination) } }
             }
             .ignoresSafeArea()
         }
@@ -627,7 +628,7 @@ struct ChatView: View {
         }
     }
 
-    private func uploadPhoto(_ photo: UIImage) async {
+    private func uploadPhoto(_ photo: UIImage, destination: UUID) async {
         let longest = max(photo.size.width, photo.size.height)
         guard longest > 0 else { return }
         let factor = min(1, 2400 / longest)
@@ -641,7 +642,7 @@ struct ChatView: View {
             photo.draw(in: CGRect(origin: .zero, size: size))
         }
         if let data = image.jpegData(compressionQuality: 0.90) {
-            await store.addPhoto(data)
+            await store.addPhoto(data, destination: destination)
         } else {
             store.error = "照片转换失败。"
         }
@@ -727,6 +728,7 @@ private struct SettingsPage: View {
                 } footer: {
                     Text("密钥保存在本机钥匙串。对话、录音及附件会发送至 DeepSeek API，按 API 账户计费。")
                 }
+                RateEditor()
                 Section("对话") {
                     Toggle("保留文档图表", isOn: $richLayout)
                     Toggle("自动朗读回复", isOn: $autoplay)
@@ -766,6 +768,36 @@ private struct CameraPicker: UIViewControllerRepresentable {
         func imagePickerController(_ picker: UIImagePickerController,
                                    didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             finish(info[.originalImage] as? UIImage)
+        }
+    }
+}
+
+
+private struct RateEditor: View {
+    @State private var rates = ModelRates.current
+    @State private var saved = false
+    var body: some View {
+        Section {
+            DisclosureGroup("模型估算单价") {
+                rate("缓存命中", $rates.hit)
+                rate("缓存未命中", $rates.miss)
+                rate("输出", $rates.output)
+                rate("高峰倍数", $rates.peak)
+                Button(saved ? "已应用" : "应用估算单价") {
+                    UserDefaults.standard.set(try? JSONEncoder().encode(rates), forKey: "modelRates")
+                    saved = true
+                }.disabled(rates.peak < 1 || rates.hit > rates.miss ||
+                    [rates.hit, rates.miss, rates.output, rates.peak].contains { !$0.isFinite || $0 < 0 || $0 > 1000000 })
+                Link("核对官方单价", destination: URL(string:"https://api-docs.deepseek.com/zh-cn/quick_start/pricing/")!)
+                Text("空闲时段人民币／百万 Token，默认单价截至 2026-12-16。调整仅影响后续统计。").font(.caption)
+            }
+        }
+    }
+    private func rate(_ name: String, _ binding: Binding<Double>) -> some View {
+        LabeledContent(name) {
+            TextField(name, value: binding, format: .number.precision(.fractionLength(0...8)))
+                .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                .onChange(of: binding.wrappedValue) { _, _ in saved = false }
         }
     }
 }

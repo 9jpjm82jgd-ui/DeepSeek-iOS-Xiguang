@@ -25,7 +25,7 @@ struct TokenUsage: Codable, Sendable {
     var pricedCalls: Int?
     var unreported: Int { max(0, calls - reportedCalls) }
 
-    mutating func record(_ usage: [String: Any], at date: Date = Date()) -> Bool {
+    mutating func record(_ usage: [String: Any], since start: Date, at date: Date = Date()) -> Bool {
         guard let input = usage["prompt_tokens"] as? Int, input >= 0,
               let output = usage["completion_tokens"] as? Int, output >= 0 else { return false }
         self.input += input
@@ -45,32 +45,59 @@ struct TokenUsage: Codable, Sendable {
         // Weekday peak hours can also be public holidays; show the possible range.
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
-        let day = calendar.component(.weekday, from: date)
-        let hour = calendar.component(.hour, from: date)
-        let possiblePeak = (2...6).contains(day) && ((9..<12).contains(hour) || (14..<18).contains(hour))
-        let low = (Double(hit ?? input) * 0.02 + Double(hit.map { input - $0 } ?? 0) + Double(output) * 4) / 1_000_000
-        let high = (Double(hit ?? 0) * 0.02 + Double(hit.map { input - $0 } ?? input) + Double(output) * 4) / 1_000_000
+        let startHour = calendar.dateInterval(of: .hour, for: start)?.start ?? start
+        let possiblePeak = date.timeIntervalSince(startHour) > 86400 || (0...24).contains { offset in
+            let time = startHour.addingTimeInterval(Double(offset) * 3600)
+            let hour = calendar.component(.hour, from: time)
+            return time <= date && (2...6).contains(calendar.component(.weekday, from: time))
+                && ((9..<12).contains(hour) || (14..<18).contains(hour))
+        }
+        let rates = ModelRates.current
+        let low = (Double(hit ?? input) * rates.hit + Double(hit.map { input - $0 } ?? 0) * rates.miss + Double(output) * rates.output) / 1_000_000
+        let high = (Double(hit ?? 0) * rates.hit + Double(hit.map { input - $0 } ?? input) * rates.miss + Double(output) * rates.output) / 1_000_000
         // Include both tariffs near weekday peak and missing cache statistics.
         estimatedMinCNY = (estimatedMinCNY ?? 0) + low
-        estimatedMaxCNY = (estimatedMaxCNY ?? 0) + high * (possiblePeak ? 2 : 1)
+        estimatedMaxCNY = (estimatedMaxCNY ?? 0) + high * (possiblePeak ? rates.peak : 1)
         pricedCalls = (pricedCalls ?? 0) + 1
         return true
     }
 }
 
+func mergedHistory(_ previous: Data?, _ incoming: Data) -> Data {
+    guard let previous, let old = (try? JSONSerialization.jsonObject(with: previous)) as? [[String: Any]],
+          let new = (try? JSONSerialization.jsonObject(with: incoming)) as? [[String: Any]] else { return incoming }
+    var all = old
+    for item in new {
+        if let id = item["id"] as? String, let i = all.firstIndex(where: { $0["id"] as? String == id }) {
+            all[i].merge(item) { _, latest in latest }
+        } else if !all.contains(where: { NSDictionary(dictionary: $0).isEqual(to: item) }) {
+            all.append(item)
+        }
+    }
+    return (try? JSONSerialization.data(withJSONObject: all)) ?? previous
+}
+
 actor UsageLedger {
+    typealias Observer = @MainActor @Sendable ([UsageStage: TokenUsage]) -> Void
+    let observer: Observer
+    private let began = Date()
+    init(_ observer: @escaping Observer) { self.observer = observer }
+
     private(set) var entries: [UsageStage: TokenUsage] = [:]
 
-    func started(_ stage: UsageStage, isRetry: Bool = false) {
+    func started(_ stage: UsageStage, isRetry: Bool = false) async {
         entries[stage, default: TokenUsage()].calls += 1
         if isRetry { entries[stage, default: TokenUsage()].retries += 1 }
+        await observer(entries)
     }
 
     @discardableResult
-    func received(_ data: Data, stage: UsageStage) -> Bool {
+    func received(_ data: Data, stage: UsageStage) async -> Bool {
         guard let response = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let usage = response["usage"] as? [String: Any] else { return false }
-        return entries[stage, default: TokenUsage()].record(usage)
+        let accepted = entries[stage, default: TokenUsage()].record(usage, since: began)
+        if accepted { await observer(entries) }
+        return accepted
     }
 }
 
@@ -93,6 +120,7 @@ struct Message: Codable, Identifiable, Sendable {
     var reasoning = ""
     var attachments: [Attachment] = []
     var sources: [Source] = []
+    var superseded: Bool?
     var toolHistory: Data?
     var issue: String?
     var teamNotice: String?
@@ -148,7 +176,7 @@ struct DeepSeekAPI: Sendable {
             text += next.text
             reasoning += next.reasoning
             sources.append(contentsOf: next.sources)
-            if let value = next.toolHistory { toolHistory = value }
+            if let value = next.toolHistory { toolHistory = mergedHistory(toolHistory, value) }
             if let value = next.searching { searching = value }
             if let value = next.finish { finish = value }
             if let value = next.teamStatus { teamStatus = value }
@@ -345,6 +373,12 @@ struct DeepSeekAPI: Sendable {
     }
 
     private static func httpFailure(_ status: Int, body: Data) -> Failure {
+        if status == 400 || status == 413 {
+            let description = String(decoding: body, as: UTF8.self).lowercased()
+            if description.contains("context") || description.contains("上下文") {
+                return Failure(message: "本轮超过模型上下文上限。请新建会话或精简消息和附件，原对话已保留。")
+            }
+        }
         switch status {
         case 401: return Failure(message: "API Key 无效或已失效。请在设置中检查。")
         case 402: return Failure(message: "DeepSeek API 账户余额不足。")
@@ -356,5 +390,15 @@ struct DeepSeekAPI: Sendable {
             let detail = (error?["message"] as? String) ?? (json?["message"] as? String)
             return Failure(message: "DeepSeek API 错误（\(status)）" + (detail.map { "：\($0)" } ?? ""))
         }
+    }
+}
+
+
+struct ModelRates: Codable {
+    var hit = 0.02, miss = 1.0, output = 4.0, peak = 2.0
+    static var current: Self {
+        guard let data = UserDefaults.standard.data(forKey: "modelRates"),
+              let value = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+        return value
     }
 }
