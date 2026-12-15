@@ -35,10 +35,7 @@ rm -f "$app/embedded.mobileprovision"
 
 mkdir -p "$temp/package/Payload" "$repo/dist"
 mv "$app" "$temp/package/Payload/DeepSeekAPI.app"
-(
-  cd "$temp/package"
-  /usr/bin/zip -q -r "$temp/DeepSeekAPI-unsigned.ipa" Payload
-)
+python3 scripts/package-ipa.py "$temp/package/Payload/DeepSeekAPI.app" "$temp/DeepSeekAPI-unsigned.ipa"
 unzip -tq "$temp/DeepSeekAPI-unsigned.ipa"
 mv -f "$temp/DeepSeekAPI-unsigned.ipa" "$repo/dist/DeepSeekAPI-unsigned.ipa"
 echo "IPA: $repo/dist/DeepSeekAPI-unsigned.ipa"
