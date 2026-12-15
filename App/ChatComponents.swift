@@ -111,6 +111,12 @@ struct NewChatMark: Shape {
 }
 
 struct MessageView: View {
+    private static func costLabel(low: Double, high: Double) -> String {
+        let a = String(format: "¥%.6f", low)
+        let b = String(format: "¥%.6f", high)
+        return a == b ? a : "\(a) – \(b)"
+    }
+
     let message: Message
     let contentWidth: CGFloat
     var pending = false
@@ -197,6 +203,49 @@ struct MessageView: View {
                 }
                 if !pending, let notice = message.teamNotice {
                     Text(notice).font(.system(size: 13)).foregroundStyle(Palette.muted)
+                }
+                if !pending, let usage = message.turnUsage, !usage.isEmpty {
+                    let rows = Array(usage.values)
+                    let input = rows.reduce(0) { $0 + $1.input }
+                    let output = rows.reduce(0) { $0 + $1.output }
+                    let reported = rows.reduce(0) { $0 + $1.reportedCalls }
+                    let missing = rows.reduce(0) { $0 + $1.unreported }
+                    let priced = rows.reduce(0) { $0 + ($1.pricedCalls ?? 0) }
+                    let low = rows.reduce(0.0) { $0 + ($1.estimatedMinCNY ?? 0) }
+                    let high = rows.reduce(0.0) { $0 + ($1.estimatedMaxCNY ?? 0) }
+                    let amount = Self.costLabel(low: low, high: high)
+                    DisclosureGroup("Token 与 API 费用 · \(reported > 0 ? (input + output).formatted() : "未知")") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("输入 \(input.formatted()) · 输出 \(output.formatted()) Token")
+                            if priced > 0 {
+                                Text("已统计模型费用：\(amount)").fontWeight(.semibold)
+                            } else { Text("费用未知（未返回用量或旧记录）") }
+                            if missing > 0 { Text("\(missing) 个请求未返回用量，实际费用可能更高。") }
+                            if priced < reported { Text("部分历史记录缺少计费明细。") }
+                            ForEach(UsageStage.allCases, id: \.self) { stage in
+                                if let row = usage[stage] {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(stage.rawValue).fontWeight(.semibold)
+                                        Text("输入 \(row.input.formatted()) · 输出 \(row.output.formatted())")
+                                        if let hit = row.cacheHit, let miss = row.cacheMiss {
+                                            Text("缓存命中 \(hit.formatted()) · 未命中 \(miss.formatted())")
+                                        }
+                                        if let reasoning = row.reasoning { Text("推理 \(reasoning.formatted())（已计入输出）") }
+                                        if let min = row.estimatedMinCNY, let max = row.estimatedMaxCNY {
+                                            Text(Self.costLabel(low: min, high: max))
+                                        }
+                                        Text("请求 \(row.calls) 次 · 重试 \(row.retries) 次")
+                                    }
+                                }
+                            }
+                            Text("人民币估算；按请求返回时段及官方 2026-12-16 Flash 费率，节假日和缺失缓存数据用区间表示。不含独立附件解析、语音等费用，以 API 账单为准。")
+                                .foregroundStyle(Palette.muted)
+                            Link("官方价格表", destination: URL(string: "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/")!)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 6)
+                    }
+                    .font(.footnote)
                 }
                 if !pending && (message.hasText || onRetry != nil) {
                     HStack(spacing: 17) {

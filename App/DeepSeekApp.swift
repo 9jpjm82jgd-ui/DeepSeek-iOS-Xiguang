@@ -352,7 +352,7 @@ struct ChatView: View {
             }
             HStack(spacing: 8) {
                 HStack(spacing: 1) {
-                    TogglePill(label: activeEffort?.isUltra == true ? thinkingEffort.label : "深度思考",
+                    TogglePill(label: "深度思考",
                                symbol: "atom", isOn: $thinking)
                         .accessibilityValue(activeEffort?.label ?? "关闭")
                     effortMenu

@@ -175,20 +175,18 @@ final class ChatStore: ObservableObject {
         chats[index].updated = Date()
         let history = chats[index].messages.filter { $0.isUser || $0.hasText }
         let service = DeepSeekAPI(key: key)
-        let teamStatus: String? = effort.flatMap { mode in
-            mode.isUltra ? "\(mode.label) · 正在按问题分工…" : nil
-        }
         let pendingReply = Message(isUser: false, text: "")
-        let initial = Generation(reply: pendingReply, teamStatus: teamStatus)
+        let initial = Generation(reply: pendingReply)
         setGeneration(initial, for: id)
         beginGenerationBackgroundTask()
         persist()
         responseTasks[id] = Task {
             var result = pendingReply
             var latest = initial
+            let usage = UsageLedger()
             do {
                 try Task.checkCancellation()
-                try await service.stream(history, effort: effort, search: search) { event in
+                try await service.stream(history, effort: effort, search: search, usage: usage) { event in
                     self.stopExpiredBackgroundGenerations()
                     guard !Task.isCancelled, self.generations[id]?.reply.id == pendingReply.id else { return }
                     result.text += event.text
@@ -211,6 +209,7 @@ final class ChatStore: ObservableObject {
             } catch {
                 result.issue = Task.isCancelled ? "已停止生成" : error.localizedDescription
             }
+            result.turnUsage = await usage.entries
             self.stopExpiredBackgroundGenerations()
             guard self.generations[id]?.reply.id == pendingReply.id else { return }
             if let index = self.chats.firstIndex(where: { $0.id == id }) {

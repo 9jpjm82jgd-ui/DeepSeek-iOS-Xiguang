@@ -129,14 +129,14 @@
 			name = "Debug";
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = "AppIcon";
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = "NO";
 				INFOPLIST_FILE = "App/Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = "1.0.0";
+				MARKETING_VERSION = "1.1.0";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.xiamumu.deepseekapi";
 				PRODUCT_NAME = "DeepSeekAPI";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -150,14 +150,14 @@
 			name = "Release";
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = "AppIcon";
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = "NO";
 				INFOPLIST_FILE = "App/Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = "1.0.0";
+				MARKETING_VERSION = "1.1.0";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.xiamumu.deepseekapi";
 				PRODUCT_NAME = "DeepSeekAPI";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
