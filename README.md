@@ -1,6 +1,8 @@
-# 汐光回信
+# 汐光回信 Xiguang — DeepSeek iOS Client
 
-SwiftUI 原生 iPhone 客户端，按参考截图实现首页、圆角输入框、深度思考和智能搜索开关、滑出的历史侧栏。最低 iOS 17，默认使用 DeepSeek V4.1 Flash（`deepseek-flash`）。
+独立开发的 SwiftUI 原生 DeepSeek API iPhone 客户端，提供聊天、深度推理、智能搜索和历史会话。最低 iOS 17，默认使用 DeepSeek V4.1 Flash（`deepseek-flash`）。
+A native SwiftUI DeepSeek API client for iPhone with AI chat, reasoning, search, attachments, voice, and token cost tracking.
+
 顶部按钮在 iOS 26 及以上使用系统液态玻璃，在 iOS 17 和 18 使用兼容样式。
 
 ## 汐光回信 Pro（私有开发版）
