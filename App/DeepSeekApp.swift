@@ -728,6 +728,22 @@ private struct SettingsPage: View {
                 } footer: {
                     Text("密钥保存在本机钥匙串。对话、录音及附件会发送至 DeepSeek API，按 API 账户计费。")
                 }
+                Section {
+                    NavigationLink {
+                        ProIntroductionPage()
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("汐光回信 Pro").font(.headline)
+                                Text("了解高级推理与工作模式")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "sparkles").foregroundStyle(Color.accentColor)
+                        }
+                    }
+                }
                 RateEditor()
                 Section("对话") {
                     Toggle("保留文档图表", isOn: $richLayout)
@@ -798,6 +814,52 @@ private struct RateEditor: View {
             TextField(name, value: binding, format: .number.precision(.fractionLength(0...8)))
                 .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
                 .onChange(of: binding.wrappedValue) { _, _ in saved = false }
+        }
+    }
+}
+
+
+private struct ProIntroductionPage: View {
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("汐光回信 Pro", systemImage: "sparkles")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text("面向复杂推理、编程与自动化任务的私有开发版。")
+                        .foregroundStyle(.secondary)
+                    Text("私有测试阶段").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 8)
+            }
+            Section("Pro 专属能力") {
+                feature("Ultra", "brain", "根据任务自适应安排 4–32 个子代理进行分析与复核。")
+                feature("Ultra Pro", "sparkles", "不设固定子代理总数上限，支持可选费用预算。")
+                feature("Harness 插件", "terminal", "连接自己的电脑，在配置的项目中读取与修改文件、执行测试。")
+                feature("高级上下文管理", "slider.horizontal.3", "自定义上下文总 Token、压缩阈值与单次输出上限。")
+            }
+            Section {
+                Link(destination: URL(string: "https://x.com/XIAxmm")!) {
+                    Label("申请体验 Pro · @XIAxmm", systemImage: "arrow.up.right.square")
+                }
+            } footer: {
+                Text("Pro 暂未开放正式购买渠道，体验资格及发布时间以开发者通知为准。两个版本均使用自己的 DeepSeek API Key，API 用量独立计费。")
+            }
+        }
+        .navigationTitle("了解 Pro")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func feature(_ title: String, _ icon: String, _ detail: String) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(Color.accentColor)
         }
     }
 }
