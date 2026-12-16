@@ -16,7 +16,18 @@ permissions:
   contents: write
 
 jobs:
+  slider-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check continuous reasoning slider state
+        run: |
+          swiftc App/ReasoningSlider.swift Tests/SliderChecks.swift -o "$RUNNER_TEMP/slider-checks"
+          "$RUNNER_TEMP/slider-checks"
+          swiftc -frontend -parse App/*.swift
   build:
+    needs: slider-tests
     runs-on: macos-15
     timeout-minutes: 25
     steps:

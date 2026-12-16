@@ -25,6 +25,7 @@ struct ChatView: View {
     @AppStorage("search") private var webSearch = true
     @AppStorage("richLayout") private var richLayout = true
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showEffortPicker = false
     @FocusState private var inputFocused: Bool
     @State private var drawer = false
     @State private var query = ""
@@ -374,22 +375,9 @@ struct ChatView: View {
     }
 
     private var effortMenu: some View {
-        Menu {
-            ForEach(ThinkingEffort.allCases, id: \.self) { effort in
-                Button {
-                    if thinkingEffort != effort || !thinking {
-                        thinkingEffort = effort
-                        thinking = true
-                        UISelectionFeedbackGenerator().selectionChanged()
-                    }
-                } label: {
-                    if activeEffort == effort {
-                        Label(effort.label, systemImage: "checkmark")
-                    } else {
-                        Text(effort.label)
-                    }
-                }
-            }
+        Button {
+            inputFocused = false
+            showEffortPicker = true
         } label: {
             Image(systemName: "chevron.down")
                 .font(.system(size: 11, weight: .semibold))
@@ -397,8 +385,19 @@ struct ChatView: View {
                 .frame(width: 25, height: 32)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("思考强度")
+        .buttonStyle(.plain)
+        .accessibilityLabel("推理等级")
         .accessibilityValue(activeEffort?.label ?? "关闭")
+        .sheet(isPresented: $showEffortPicker) {
+            ReasoningPicker(levels: ThinkingEffort.allCases, selection: thinkingEffort,
+                            enabled: thinking) { effort in
+                if thinkingEffort != effort { thinkingEffort = effort }
+                if !thinking { thinking = true }
+            }
+            .presentationDetents([.height(300), .large])
+            .presentationBackground(.ultraThinMaterial)
+            .presentationDragIndicator(.visible)
+        }
     }
 
     @ViewBuilder private var attachmentStrip: some View {
@@ -861,5 +860,41 @@ private struct ProIntroductionPage: View {
         } icon: {
             Image(systemName: icon).foregroundStyle(Color.accentColor)
         }
+    }
+}
+
+private struct ReasoningPicker: View {
+    let levels: [ThinkingEffort]
+    let selection: ThinkingEffort
+    let enabled: Bool
+    let select: (ThinkingEffort) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private var position: Int {
+        levels.firstIndex(of: selection) ?? 0
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                HStack {
+                    Text("推理等级").font(.headline)
+                    Spacer()
+                    Button("完成") { dismiss() }
+                }
+                ReasoningSlider(labels: levels.map { $0.label },
+                                index: position,
+                                model: DeepSeekAPI.model == "deepseek-flash" ? "DeepSeek V4.1 Flash" : DeepSeekAPI.model,
+                                enabled: enabled) { index in
+                    guard levels.indices.contains(index) else { return }
+                    if index != position || !enabled { select(levels[index]) }
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 24)
+            .frame(maxWidth: 540)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 }
