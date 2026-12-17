@@ -21,6 +21,10 @@ jobs:
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
+      - name: Check per-request model and system time
+        run: |
+          swiftc App/RequestContext.swift Tests/ContextChecks.swift -o "$RUNNER_TEMP/context-checks"
+          "$RUNNER_TEMP/context-checks"
       - name: Check imported file lifetime and byte limits
         run: |
           swiftc App/AttachmentImport.swift Tests/ImportChecks.swift -o "$RUNNER_TEMP/import-checks"
