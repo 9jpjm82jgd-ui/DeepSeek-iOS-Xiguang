@@ -42,7 +42,7 @@ struct ChatView: View {
     @State private var messageEdit: MessageEdit?
     @State private var submittedEdit: (target: MessageEdit, text: String)?
     @State private var transcriptRevision = UUID()
-    @State private var holding = false
+    @GestureState private var holding = false
     @State private var photoLoading = false
 
     private var canSend: Bool {
@@ -153,6 +153,18 @@ struct ChatView: View {
         } message: {
             Text(store.error ?? "")
         }
+        .onChange(of: holding) { _, isHolding in
+            if isHolding {
+                guard !store.recording, !store.key.isEmpty else { return }
+                inputFocused = false
+                Task {
+                    await store.startRecording()
+                    if !holding, store.recording { await store.finishRecording() }
+                }
+            } else if store.recording {
+                Task { await store.finishRecording() }
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 store.checkpointBeforeSuspension()
@@ -166,6 +178,7 @@ struct ChatView: View {
             guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   type == AVAudioSession.InterruptionType.began.rawValue else { return }
             store.stopSpeech()
+            if store.recording { Task { await store.finishRecording(discard: true) } }
         }
     }
 
@@ -464,23 +477,19 @@ struct ChatView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(store.recording ? "结束录音" : "语音输入")
-            .simultaneousGesture(LongPressGesture(minimumDuration: 0.25).onEnded { _ in
-                guard !store.recording else { return }
-                holding = true
-                if store.key.isEmpty {
-                    showSettings()
-                } else {
-                    inputFocused = false
-                    Task {
-                        await store.startRecording()
-                        if !holding, store.recording { await store.finishRecording() }
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.25)
+                    .onEnded { _ in
+                        guard !store.recording else { return }
+                        if store.key.isEmpty { showSettings() }
                     }
-                }
-            }.sequenced(before: DragGesture(minimumDistance: 0)).onEnded { _ in
-                guard holding else { return }
-                holding = false
-                if store.recording { Task { await store.finishRecording() } }
-            })
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .updating($holding) { value, state, _ in
+                        if case .second(true, _) = value, !store.key.isEmpty {
+                            if !state, !store.recording { state = true }
+                        }
+                    }
+            )
         }
     }
 
@@ -781,31 +790,70 @@ private struct CameraPicker: UIViewControllerRepresentable {
 
 
 private struct RateEditor: View {
-    @State private var rates = ModelRates.current
+    @State private var hitText: String
+    @State private var missText: String
+    @State private var outputText: String
+    @State private var peakText: String
     @State private var saved = false
+
+    init() {
+        let current = ModelRates.current
+        _hitText = State(initialValue: Self.format(current.hit))
+        _missText = State(initialValue: Self.format(current.miss))
+        _outputText = State(initialValue: Self.format(current.output))
+        _peakText = State(initialValue: Self.format(current.peak))
+    }
+
+    private var parsedRates: ModelRates? {
+        guard let hit = Self.parse(hitText),
+              let miss = Self.parse(missText),
+              let output = Self.parse(outputText),
+              let peak = Self.parse(peakText),
+              peak >= 1, hit <= miss,
+              [hit, miss, output, peak].allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1_000_000 }) else {
+            return nil
+        }
+        return ModelRates(hit: hit, miss: miss, output: output, peak: peak)
+    }
+
     var body: some View {
         Section {
             DisclosureGroup("模型估算单价") {
-                rate("缓存命中", $rates.hit)
-                rate("缓存未命中", $rates.miss)
-                rate("输出", $rates.output)
-                rate("高峰倍数", $rates.peak)
+                rate("缓存命中", $hitText)
+                rate("缓存未命中", $missText)
+                rate("输出", $outputText)
+                rate("高峰倍数", $peakText)
                 Button(saved ? "已应用" : "应用估算单价") {
+                    guard let rates = parsedRates else { return }
                     UserDefaults.standard.set(try? JSONEncoder().encode(rates), forKey: "modelRates")
                     saved = true
-                }.disabled(rates.peak < 1 || rates.hit > rates.miss ||
-                    [rates.hit, rates.miss, rates.output, rates.peak].contains { !$0.isFinite || $0 < 0 || $0 > 1000000 })
+                }.disabled(parsedRates == nil)
                 Link("核对官方单价", destination: URL(string:"https://api-docs.deepseek.com/zh-cn/quick_start/pricing/")!)
                 Text("空闲时段人民币／百万 Token，默认单价截至 2026-12-16。调整仅影响后续统计。").font(.caption)
             }
         }
     }
-    private func rate(_ name: String, _ binding: Binding<Double>) -> some View {
+
+    private func rate(_ name: String, _ binding: Binding<String>) -> some View {
         LabeledContent(name) {
-            TextField(name, value: binding, format: .number.precision(.fractionLength(0...8)))
+            TextField(name, text: binding)
                 .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
                 .onChange(of: binding.wrappedValue) { _, _ in saved = false }
         }
+    }
+
+    private static func format(_ value: Double) -> String {
+        value.formatted(.number.grouping(.never).precision(.fractionLength(0...8)))
+    }
+
+    private static func parse(_ text: String) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let value = Double(trimmed) { return value }
+        if !trimmed.contains("."), trimmed.filter({ $0 == "," }).count == 1 {
+            return Double(trimmed.replacingOccurrences(of: ",", with: "."))
+        }
+        return nil
     }
 }
 

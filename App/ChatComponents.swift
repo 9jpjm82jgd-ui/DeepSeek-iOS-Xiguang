@@ -198,7 +198,7 @@ struct MessageView: View {
                     }
                     .font(.system(size: 13))
                 }
-                if message.superseded == true { Text("历史回答").font(.caption).foregroundStyle(.secondary) }
+                if !pending && message.superseded == true { Text("历史回答").font(.caption).foregroundStyle(.secondary) }
                 if let issue = message.issue {
                     Text(issue).font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
@@ -322,14 +322,36 @@ private struct MarkdownReply: View, Equatable {
     private var blocks: [Block] {
         var result: [Block] = []
         var language: String?
+        var fenceChar: Character?
+        var fenceLength = 0
         var lines: [String] = []
         for line in text.components(separatedBy: "\n") {
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                if !lines.isEmpty || language != nil {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let openChar = fenceChar {
+                let count = trimmed.prefix { $0 == openChar }.count
+                if count >= fenceLength && trimmed.dropFirst(count).allSatisfy(\.isWhitespace) {
                     result.append(Block(language: language, text: lines.joined(separator: "\n")))
+                    lines.removeAll(keepingCapacity: true)
+                    language = nil
+                    fenceChar = nil
+                    fenceLength = 0
+                    continue
                 }
-                lines.removeAll(keepingCapacity: true)
-                language = language == nil ? String(line.trimmingCharacters(in: .whitespaces).dropFirst(3)) : nil
+                lines.append(line)
+            } else if let first = trimmed.first, first == "`" || first == "~" {
+                let count = trimmed.prefix { $0 == first }.count
+                let rest = trimmed.dropFirst(count)
+                if count >= 3 && (first == "~" || !rest.contains("`")) {
+                    if !lines.isEmpty {
+                        result.append(Block(language: nil, text: lines.joined(separator: "\n")))
+                        lines.removeAll(keepingCapacity: true)
+                    }
+                    fenceChar = first
+                    fenceLength = count
+                    language = String(rest).trimmingCharacters(in: .whitespaces)
+                } else {
+                    lines.append(line)
+                }
             } else {
                 lines.append(line)
             }
