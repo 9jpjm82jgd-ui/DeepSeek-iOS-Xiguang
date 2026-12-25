@@ -21,6 +21,12 @@ jobs:
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
+      - name: Verify adaptive search policy
+        run: |
+          echo 'import Foundation' > /tmp/Policy.swift
+          sed -n '/^\/\/ MARK: - Adaptive search (Foundation only)/,/^\/\/ MARK: - Adaptive search transport/p' App/DeepSeekAPI.swift >> /tmp/Policy.swift
+          swiftc /tmp/Policy.swift Tests/AdaptiveSearchChecks.swift -o /tmp/checks
+          /tmp/checks
       - name: Check reply table parsing and compact layout
         run: |
           swiftc App/ReplyTable.swift Tests/TableChecks.swift -o "$RUNNER_TEMP/table-checks"
@@ -64,10 +70,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
-
-      - name: Publish public IPA release
+      - name: Publish public IPA
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="v1.1.1-public-${GITHUB_RUN_NUMBER}"
-          gh release create "$tag" dist/DeepSeekAPI-unsigned.ipa --target "$GITHUB_SHA" --title "Xiguang iOS 1.1.1 (${GITHUB_RUN_NUMBER})" --notes "Chat-only public edition. Improved IPA packaging compatibility. Download the IPA asset directly, not the source archive or Actions ZIP." --latest
+          tag="v1.2.0-public-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" dist/DeepSeekAPI-unsigned.ipa --target "$GITHUB_SHA" --title "汐光回信 1.2.0 · 自适应搜索 (#${GITHUB_RUN_NUMBER})" --notes-file RELEASE_NOTES.md --latest
+          gh release view "$tag" --json url,assets --jq '.url, (.assets[] | [.name,.size] | @tsv)'

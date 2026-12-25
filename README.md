@@ -1,5 +1,21 @@
 # 汐光回信 Xiguang — DeepSeek iOS Client
 
+## 更新公告
+
+### 2026-12-25 · 汐光回信 1.2.0 · 自适应搜索
+
+在 DeepSeek 聊天输入框点按搜索菜单，即可切换三种模式。原来开启智能搜索的用户默认使用自动模式，关闭的用户保持禁止搜索。
+
+- **自动搜索**　模型可按需联网。遇到“联网查一下”“你确定？”等部分明确指令或追问，客户端会先检索再回答。
+- **强制搜索**　每轮先检索。未取得有效结果时会提示重试，避免把未经核实的回答当成搜索结论。
+- **禁止搜索**　同时关闭网页搜索和链接读取。仍可参考本机已有的对话资料。
+
+连续追问时，客户端会附上近期独立检索的摘要、来源与检索时间。模型自行联网时，客户端只保留可用的来源线索，不能保证恢复网页原文。
+
+**隐私与费用**　部分短追问会带上前一条问题的前 100 个字符作为搜索词。搜索可能另行计费，模型费用估算不含独立搜索费用。
+
+**安装**　请下载 `DeepSeekAPI-unsigned.ipa` 并自行签名。本次未使用真实 API Key 做联网或真机验证。
+
 独立开发的 SwiftUI 原生 DeepSeek API iPhone 客户端，提供聊天、深度推理、智能搜索和历史会话。最低 iOS 17，默认使用 DeepSeek V4.1 Flash（`deepseek-flash`）。
 A native SwiftUI DeepSeek API client for iPhone with AI chat, reasoning, search, attachments, voice, and token cost tracking.
 
